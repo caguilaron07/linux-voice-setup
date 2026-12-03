@@ -6,15 +6,15 @@ Tested on 2026-12-03 (America/Chicago).
 
 | Item | Version |
 |---|---|
-| Hardware | MacBook Pro, Apple M5, 32 GB RAM, built-in mic and speakers |
-| macOS | 26.6.2 (25G83) |
-| Terminal | Ghostty |
-| Claude Code | 2.1.335 (Opus 5.5, high effort) |
-| uv | 0.11.28 |
-| Homebrew | 7.0.13 (ffmpeg 9.1) |
-| Browser for audio | Chrome or Brave, already granted the microphone |
+| Hardware | Dell XPS 15 9520, Intel Core i9-12900HK (20 threads), 32 GB RAM, NVIDIA GeForce RTX 3050 Ti Laptop (4 GB) |
+| OS | Nobara Linux 44, kernel 7.3.6-200.nobara.fc44.x86_64 |
+| Desktop | KDE Plasma 6.8.3 on Wayland, PipeWire 1.6.11 |
+| NVIDIA driver | 620.70.06 |
+| Claude Code | 2.1.336 |
+| uv | 0.11.19 |
+| Browser for audio | Brave 158.1.100.59 (installed; a live microphone session is not yet tested) |
 
-## Recommended setup (installed)
+## Installed setup
 
 | Package | Version | Pin reason |
 |---|---|---|
@@ -22,15 +22,37 @@ Tested on 2026-12-03 (America/Chicago).
 | Python (uv-managed) | 3.12.13 | kokoro-onnx requires <3.14 |
 | pipecat-ai | 0.0.101 | `<0.0.102`: the run_tts signature change breaks the bundled Kokoro service |
 | mcp | 1.30.0 | `<2`: 2.x removed `mcp.server.fastmcp` |
-| onnxruntime | 1.28.0 | `<1.29`: 1.29+ sends telemetry on macOS |
+| onnxruntime | 1.28.0 | `<1.29`: 1.29+ sent telemetry on macOS. Kept so Linux runs the version the network check passed on. |
 | kokoro-onnx | 0.6.1 | |
-| mlx-whisper | 0.4.3 | |
+| faster-whisper | 1.1.1 | |
+| ctranslate2 | 4.9.1 | needs CUDA 12 cuBLAS and cuDNN 9 for the GPU |
+| nvidia-cublas-cu12 | 12.9.3.13 | GPU only (not pinned) |
+| nvidia-cudnn-cu12 | 9.28.1.4 | GPU only, `>=9,<10`: ctranslate2 4.x loads `libcudnn.so.9` |
 | aiortc | 1.17.2 | |
 | av | 19.0.2 | RNNoise is unavailable with this version (not pinned) |
-| Model: MLX Whisper | `mlx-community/whisper-large-v3-turbo` (snapshot `a4aaeec0`) | |
+| Model: GPU speech recognition | `large-v3-turbo` = `mobiuslabsgmbh/faster-whisper-large-v3-turbo` (snapshot `0a363e91`) | |
+| Model: CPU speech recognition | `small.en` = `Systran/faster-whisper-small.en` (snapshot `d1d751a5`) | |
 | Model: Kokoro | `kokoro-v1.0.onnx` sha256 `7d5df8ec…3636a6c5`, `voices-v1.0.bin` sha256 `bca610b8…1fbf7d` | |
 
-## Trialed and removed
+## Speech recognition benchmark
+
+`scripts/bench/stt_bench.py`, 15 phrases in 2 Kokoro voices (30 samples), warm model. Full output is in `results/stt/faster-whisper-*.json`.
+
+| Model | Device | Phrases with every keyword | Keyword recall | Median seconds |
+|---|---|---|---|---|
+| `large-v3-turbo` | cuda, float16 | 20/30 | 0.814 | 0.523 |
+| `Systran/faster-distil-whisper-large-v3` (upstream default) | cuda, float16 | 16/30 | 0.757 | 0.511 |
+| `small.en` | cpu, int8 | 20/30 | 0.857 | 0.937 |
+| `base.en` | cpu, int8 | 16/30 | 0.743 | 0.359 |
+| `distil-small.en` | cpu, int8 | 12/30 | 0.643 | 0.860 |
+| `large-v3-turbo` | cpu, int8 | 18/30 | 0.771 | 5.661 |
+| `Systran/faster-distil-whisper-large-v3` | cpu, int8 | 16/30 | 0.757 | 5.445 |
+
+The macOS result files in `results/stt/` used `say` voices as input, so they are not comparable with these.
+
+## Trialed on macOS and removed
+
+These were tested for `mac-voice-setup` and not on Linux.
 
 | Candidate | Version | Notes |
 |---|---|---|
@@ -38,4 +60,3 @@ Tested on 2026-12-03 (America/Chicago).
 | Banshee | 0.18.0 (Homebrew tap `yamanahlawat/banshee`) | Parakeet unified en 0.6B, Pocket TTS |
 | Handy | 0.10.2 (Homebrew cask) | Parakeet V3 |
 | TTS hook (this repo) | kokoro-onnx 0.6.1, onnxruntime <1.29 | kept in `scripts/hooks/` for reuse |
-| Benchmarked only | parakeet-mlx (`mlx-community/parakeet-tdt-0.6b-v3`) | |

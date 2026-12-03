@@ -37,3 +37,17 @@
 - **Banshee microphone.** `tccutil reset`, opening the window app, and toggling permissions all failed. Running `banshee serve` from a Ghostty tab worked, using Ghostty's grant, but that lost the hotkey. The daemon later hung on `stop`.
 - **RNNoise in Pipecat.** It needs `av.option`, which is gone in `av` 18 and 19. Pinning `av<19` did not help, and it was reverted.
 - **First dedupe patch (5 s window).** Duplicates arrived further apart than 5 s. It was replaced with an already-queued-or-15-s rule.
+
+## Linux port (2026-12-03)
+
+Everything above this section was recorded on macOS for `mac-voice-setup`. This section records what changed for Linux.
+
+- **Speech recognition engine.** The server uses MLX Whisper only on macOS. On Linux it uses faster-whisper with `Systran/faster-distil-whisper-large-v3` and `device="auto"`.
+- **`device="auto"` selects CUDA without its libraries.** CTranslate2 reports one CUDA device on this machine, so `auto` picks the GPU. The server's dependencies do not include cuBLAS or cuDNN, and the system has neither `libcublas.so.12` nor `libcudnn.so.9`. A run without them was not tried. `setup.sh` adds the `nvidia-cublas-cu12` and `nvidia-cudnn-cu12` wheels and `voice-up` puts them on `LD_LIBRARY_PATH`. A third patch makes the server read the model, device and compute type from the environment.
+- **Model choice.** `large-v3-turbo` beat the upstream default on the GPU at the same speed (20/30 against 16/30 phrases). Both large models take about 5.5 s per phrase on the CPU with int8, so the CPU default is `small.en` at 0.94 s. The table is in `VERSIONS.md`.
+- **faster-whisper cannot decode files here.** faster-whisper 1.1.1 calls `av.open(metadata_errors=...)`, which `av` 19 rejects. The live pipeline passes arrays and is unaffected. The benchmark passes arrays for the same reason.
+- **The dedupe and STUN patches apply unchanged.** `pipecat-ai` 0.0.101 and the server are the same versions as on macOS.
+- **The child process still uses `spawn`.** The server forces it, so the `voice-down` process pattern for the audio child is the same as on macOS.
+- **ONNX Runtime telemetry.** The `onnxruntime<1.29` pin was needed on macOS. On Linux, 1.28.0 opened no outbound connection on model load (`diagnose.sh --network`). 1.29+ was not tested on Linux, so the pin stays.
+- **Banshee profile removed.** Banshee is a macOS app. VoiceMode and Handy were not trialed on Linux.
+- **macOS commands replaced.** `shasum` became `sha256sum`, `afplay` became the first of `pw-play`, `paplay`, `aplay` or `ffplay`, and `say` became `espeak-ng` or `spd-say`. The benchmark synthesizes its input with Kokoro where it used `say`.
