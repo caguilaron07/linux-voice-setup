@@ -46,6 +46,11 @@ ls "$HOME/.cache/huggingface/hub/models--mlx-community--whisper-large-v3-turbo/s
   && pass "MLX Whisper large-v3-turbo cached" || fail "MLX Whisper model missing; run scripts/setup.sh"
 
 echo "== Exposure (only if running)"
+audioPid="$(lsof -nP -t -iTCP:7860 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
+serverPid="$(lsof -nP -t -iTCP:9090 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
+if [[ -n "$audioPid" && "$(ps -o ppid= -p "$audioPid" | tr -d ' ')" != "${serverPid:-none}" ]]; then
+  fail "localhost:7860 is held by pid $audioPid, not the running server's child; run voice-down"
+fi
 listeners="$(lsof -nP -iTCP:9090 -iTCP:7860 -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print $9}' | sort -u)"
 if [[ -z "$listeners" ]]; then
   pass "server not running (start with voice-up or claude-voice)"

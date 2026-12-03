@@ -6,7 +6,21 @@
 set -euo pipefail
 stateDir="$HOME/.cache/claude-voice"
 mkdir -p "$stateDir"
-if lsof -nP -iTCP:9090 -sTCP:LISTEN >/dev/null 2>&1; then
+serverPid="$(lsof -nP -t -iTCP:9090 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
+audioPid="$(lsof -nP -t -iTCP:7860 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
+# The audio page on 7860 must belong to the running server's child. A leftover child from an
+# earlier server keeps 7860 and makes every new start() fail, so restart cleanly in that case.
+if [[ -n "$audioPid" && "$(ps -o ppid= -p "$audioPid" 2>/dev/null | tr -d ' ')" != "${serverPid:-none}" ]]; then
+  if ps -o command= -p "$audioPid" | grep -q 'pipecat-ai-mcp-server/'; then
+    echo "voice-up: stale audio process $audioPid holds localhost:7860; restarting the voice server" >&2
+    "$(dirname "$0")/voice-down" >/dev/null
+    serverPid=""
+  else
+    echo "voice-up: localhost:7860 is used by another program: $(ps -o command= -p "$audioPid" | cut -c1-80)" >&2
+    exit 1
+  fi
+fi
+if [[ -n "$serverPid" ]]; then
   echo "voice-up: already running on localhost:9090"
   exit 0
 fi

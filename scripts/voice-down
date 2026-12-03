@@ -2,17 +2,24 @@
 # voice-down: stop the Pipecat MCP server and its audio child process. Safe to run when nothing is running.
 set -uo pipefail
 stateDir="$HOME/.cache/claude-voice"
-pids="$(pgrep -f 'pipecat-mcp-server' || true) $(pgrep -f 'pipecat-ai-mcp-server/bin/python -c from multiprocessing' || true)"
+pids="$(pgrep -f 'pipecat-mcp-server' || true) $(pgrep -f 'pipecat-ai-mcp-server/bin/python[0-9.]* -c from multiprocessing' || true)"
 [[ -f "$stateDir/pipecat.pid" ]] && pids+=" $(cat "$stateDir/pipecat.pid")"
+pids+=" $(lsof -nP -t -iTCP:9090 -iTCP:7860 -sTCP:LISTEN 2>/dev/null | tr '\n' ' ')"
 stopped=0
 for pid in $pids; do
   kill "$pid" 2>/dev/null && stopped=1
 done
 rm -f "$stateDir/pipecat.pid"
-sleep 1
-if lsof -nP -iTCP:9090 -iTCP:7860 -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "voice-down: ports still open; forcing" >&2
-  lsof -nP -t -iTCP:9090 -iTCP:7860 -sTCP:LISTEN | xargs kill -9 2>/dev/null
+# The audio child can ignore SIGTERM once its parent is gone; escalate after 3 s.
+for _ in 1 2 3 4 5 6; do
+  alive=""
+  for pid in $pids; do kill -0 "$pid" 2>/dev/null && alive+=" $pid"; done
+  [[ -z "$alive" ]] && break
+  sleep 0.5
+done
+if [[ -n "$alive" ]]; then
+  echo "voice-down: forcing:$alive" >&2
+  for pid in $alive; do kill -9 "$pid" 2>/dev/null; done
 fi
 [[ $stopped == 1 ]] && echo "voice-down: stopped" || echo "voice-down: nothing was running"
 "$(dirname "$0")/hooks/speak.sh" hush 2>/dev/null || true
