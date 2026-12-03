@@ -2,7 +2,7 @@
 # claude-voice: start Claude Code for a voice session.
 # Permission mode defaults to bypassPermissions. Set CLAUDE_VOICE_PERMISSION_MODE=default to get prompts back.
 # Settings files are not changed.
-# Usage: claude-voice [--profile voicemode|hook|banshee|pipecat] [claude args...]
+# Usage: claude-voice [--profile pipecat|hook|voicemode] [claude args...]
 set -euo pipefail
 
 scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"

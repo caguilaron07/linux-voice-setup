@@ -22,5 +22,5 @@ if [[ -n "$alive" ]]; then
   for pid in $alive; do kill -9 "$pid" 2>/dev/null; done
 fi
 [[ $stopped == 1 ]] && echo "voice-down: stopped" || echo "voice-down: nothing was running"
-"$(dirname "$0")/hooks/speak.sh" hush 2>/dev/null || true
+"$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/hooks/speak.sh" hush 2>/dev/null || true
 exit 0

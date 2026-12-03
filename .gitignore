@@ -5,4 +5,4 @@ backups-local/
 .venv/
 results/raw/
 models/
-.DS_Store
+__pycache__/

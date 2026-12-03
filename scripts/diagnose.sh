@@ -5,8 +5,8 @@
 set -uo pipefail
 
 repoDir="$(cd "$(dirname "$0")/.." && pwd)"
-toolPython="$HOME/.local/share/uv/tools/pipecat-ai-mcp-server/bin/python"
-modelsDir="$HOME/.local/share/claude-voice/models"
+# shellcheck source=scripts/voice-common.sh
+source "$repoDir/scripts/voice-common.sh"
 failures=0
 
 pass() { printf 'PASS  %s\n' "$*"; }
@@ -20,12 +20,13 @@ echo "== Install"
 if [[ -x "$toolPython" ]]; then
   pass "pipecat-ai-mcp-server $(version pipecat-ai-mcp-server), pipecat-ai $(version pipecat-ai), mcp $(version mcp)"
   ort="$(version onnxruntime)"
-  older "$ort" "1.29" && pass "onnxruntime $ort (below 1.29, no telemetry)" || fail "onnxruntime $ort sends telemetry; rerun scripts/setup.sh"
+  older "$ort" "1.29" && pass "onnxruntime $ort (below 1.29, the checked version)" || fail "onnxruntime $ort is above the pin; rerun scripts/setup.sh"
   [[ "$(version mcp)" == 1.* ]] && pass "mcp 1.x" || fail "mcp $(version mcp) breaks the server; rerun scripts/setup.sh"
   runPy="$("$toolPython" -c 'import pipecat.runner.run as r; print(r.__file__)' 2>/dev/null | tail -1)"
   agentPy="$("$toolPython" -c 'import pipecat_mcp_server.agent as a; print(a.__file__)' 2>/dev/null | tail -1)"
-  grep -q "mac-voice-setup patch: localhost needs no STUN" "$runPy" && pass "STUN patch applied" || fail "STUN patch missing; run scripts/patch-pipecat.sh"
-  grep -q "mac-voice-setup patch: drop an utterance" "$agentPy" && pass "dedupe patch applied" || fail "dedupe patch missing; run scripts/patch-pipecat.sh"
+  grep -q "linux-voice-setup patch: localhost needs no STUN" "$runPy" && pass "STUN patch applied" || fail "STUN patch missing; run scripts/patch-pipecat.sh"
+  grep -q "linux-voice-setup patch: drop an utterance" "$agentPy" && pass "dedupe patch applied" || fail "dedupe patch missing; run scripts/patch-pipecat.sh"
+  grep -q "linux-voice-setup patch: STT model, device" "$agentPy" && pass "STT settings patch applied" || fail "STT settings patch missing; run scripts/patch-pipecat.sh"
 else
   fail "pipecat-ai-mcp-server not installed; run scripts/setup.sh"
 fi
@@ -37,13 +38,32 @@ done
 echo "== Models"
 while read -r name sha; do
   file="$modelsDir/$name"
-  if [[ -f "$file" && "$(shasum -a 256 "$file" | cut -d' ' -f1)" == "$sha" ]]; then pass "$name checksum ok"; else fail "$name missing or wrong checksum"; fi
+  if [[ -f "$file" && "$(sha256sum "$file" | cut -d' ' -f1)" == "$sha" ]]; then pass "$name checksum ok"; else fail "$name missing or wrong checksum"; fi
 done <<'EOF'
 kokoro-v1.0.onnx 7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5
 voices-v1.0.bin bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
 EOF
-ls "$HOME/.cache/huggingface/hub/models--mlx-community--whisper-large-v3-turbo/snapshots/"*/config.json >/dev/null 2>&1 \
-  && pass "MLX Whisper large-v3-turbo cached" || fail "MLX Whisper model missing; run scripts/setup.sh"
+device="$(sttDevice)"
+model="$(sttModelFor "$device")"
+HF_HUB_OFFLINE=1 "$toolPython" -c "import sys; from faster_whisper.utils import download_model; download_model(sys.argv[1], local_files_only=True)" "$model" >/dev/null 2>&1 \
+  && pass "faster-whisper $model cached" || fail "faster-whisper model $model missing; run scripts/setup.sh"
+
+echo "== Speech recognition device"
+if [[ "$device" == "cuda" ]]; then
+  if [[ -z "$(cudaLibPath)" ]]; then
+    fail "CLAUDE_VOICE_STT_DEVICE=cuda but cuBLAS and cuDNN are not installed; rerun scripts/setup.sh"
+  elif ! hasNvidiaGpu; then
+    fail "CLAUDE_VOICE_STT_DEVICE=cuda but nvidia-smi does not see a GPU"
+  elif LD_LIBRARY_PATH="$(cudaLibPath)" "$toolPython" -c "import ctypes, ctranslate2; ctypes.CDLL('libcublas.so.12'); ctypes.CDLL('libcudnn.so.9'); raise SystemExit(ctranslate2.get_cuda_device_count() < 1)" >/dev/null 2>&1; then
+    pass "NVIDIA GPU with cuBLAS and cuDNN loadable ($model, $(sttComputeType cuda))"
+  else
+    fail "CUDA libraries do not load; rerun scripts/setup.sh or set CLAUDE_VOICE_STT_DEVICE=cpu"
+  fi
+elif hasNvidiaGpu && [[ "${CLAUDE_VOICE_STT_DEVICE:-auto}" != "cpu" ]]; then
+  warn "NVIDIA GPU present but the CUDA libraries are not installed, so speech recognition uses the CPU; rerun scripts/setup.sh"
+else
+  pass "CPU ($model, $(sttComputeType cpu))"
+fi
 
 echo "== Exposure (only if running)"
 audioPid="$(lsof -nP -t -iTCP:7860 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
@@ -72,9 +92,10 @@ pass "global defaultMode: $mode; claude-voice uses ${CLAUDE_VOICE_PERMISSION_MOD
 
 echo "== Privacy"
 [[ -f "$HOME/.cache/claude-voice/pipecat.log" ]] && warn "debug log exists and may contain transcripts: ~/.cache/claude-voice/pipecat.log" || pass "no Pipecat debug log on disk"
-audio="$(find "$HOME/.cache/claude-voice" "$HOME/.cache/kokoro-onnx" "${TMPDIR:-/tmp}" -maxdepth 2 -type f \( -name '*.wav' -o -name '*.mp3' -o -name '*.webm' -o -name '*.pcm' \) 2>/dev/null | head -5)"
+# /tmp is shared on Linux, so only this user's files count.
+audio="$(find "$HOME/.cache/claude-voice" "$HOME/.cache/kokoro-onnx" "${TMPDIR:-/tmp}" -maxdepth 2 -type f -user "$(id -un)" \( -name '*.wav' -o -name '*.mp3' -o -name '*.webm' -o -name '*.pcm' \) 2>/dev/null | head -5)"
 [[ -z "$audio" ]] && pass "no audio files in voice caches or TMPDIR" || warn "audio files found: $audio"
-pngs="$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tmp*.png' -newer "$repoDir/README.md" 2>/dev/null | head -3)"
+pngs="$(find "${TMPDIR:-/tmp}" -maxdepth 1 -user "$(id -un)" -name 'tmp*.png' -newer "$repoDir/README.md" 2>/dev/null | head -3)"
 [[ -z "$pngs" ]] && pass "no stray screen captures in TMPDIR" || warn "possible Pipecat screen captures: $pngs"
 
 if [[ "${1:-}" == "--network" ]]; then

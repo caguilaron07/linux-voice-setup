@@ -1,7 +1,8 @@
 """Load an ONNX model and report any non-localhost TCP connection this process opens.
 
 ONNX Runtime 1.29+ on macOS contacts *.events.data.microsoft.com on model load, and
-disable_telemetry_events() does not stop it (tested 2026-12-03). Run with the Python whose
+disable_telemetry_events() does not stop it (tested 2026-12-03). The Linux setup keeps the
+same pin and uses this check to confirm the installed version stays quiet. Run with the Python whose
 onnxruntime you want to check, for example:
   ~/.local/share/uv/tools/pipecat-ai-mcp-server/bin/python -I scripts/check_ort_telemetry.py
 Exit code 0 = no outbound connections, 1 = outbound connections seen, 2 = could not run.

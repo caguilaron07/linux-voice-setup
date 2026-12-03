@@ -14,7 +14,7 @@ hush() {
   if [[ -f "$pidFile" ]]; then
     local pid
     pid="$(cat "$pidFile" 2>/dev/null)"
-    # The speaker runs as its own process group (set -m), so kill the whole group: uv, python, afplay or say.
+    # The speaker runs as its own process group (set -m), so kill the whole group: uv, python and the audio player.
     [[ -n "$pid" ]] && kill -TERM -- "-$pid" 2>/dev/null
     rm -f "$pidFile"
   fi

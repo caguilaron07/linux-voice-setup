@@ -6,6 +6,8 @@
 set -uo pipefail
 
 repoDir="$(cd "$(dirname "$0")/.." && pwd)"
+# Hugging Face repos behind the faster-whisper model names in scripts/voice-common.sh.
+whisperRepos=("mobiuslabsgmbh/faster-whisper-large-v3-turbo" "Systran/faster-whisper-small.en")
 dryRun=0
 assumeYes=0
 for arg in "$@"; do
@@ -23,8 +25,8 @@ run() {
 cat <<EOF
 This removes:
   - the running voice server (voice-down)
-  - uv tool pipecat-ai-mcp-server and its virtualenv
-  - Hugging Face cache entry mlx-community/whisper-large-v3-turbo (about 1.6 GB)
+  - uv tool pipecat-ai-mcp-server and its virtualenv (including the CUDA libraries, if installed)
+  - Hugging Face cache entries for faster-whisper large-v3-turbo and small.en (about 2.1 GB)
   - ~/.local/share/claude-voice (Kokoro model files), ~/.cache/kokoro-onnx, ~/.cache/claude-voice
   - ~/.local/bin/{claude-voice,voice-up,voice-down} if they point into this repo
 EOF
@@ -37,7 +39,9 @@ run "$repoDir/scripts/voice-down"
 
 hfCli="$HOME/.local/share/uv/tools/pipecat-ai-mcp-server/bin/hf"
 if [[ -x "$hfCli" ]]; then
-  run "$hfCli" cache rm model/mlx-community/whisper-large-v3-turbo --yes
+  for repo in "${whisperRepos[@]}"; do
+    [[ -d "$HOME/.cache/huggingface/hub/models--${repo//\//--}" ]] && run "$hfCli" cache rm "model/$repo" --yes
+  done
 fi
 command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^pipecat-ai-mcp-server ' && run uv tool uninstall pipecat-ai-mcp-server
 
@@ -53,7 +57,8 @@ done
 cat <<'EOF'
 Done. Left in place on purpose:
   - this repo
-  - Homebrew ffmpeg (used by the STT benchmark): brew uninstall ffmpeg
+  - system packages (jq, curl, lsof)
   - uv's download cache: uv cache clean
-  - macOS microphone permission for your browser (System Settings > Privacy & Security > Microphone)
+  - the microphone permission your browser stored for http://localhost:7860 (remove it in the browser's site settings)
+  - any other faster-whisper model you set with CLAUDE_VOICE_STT_MODEL: hf cache ls
 EOF
