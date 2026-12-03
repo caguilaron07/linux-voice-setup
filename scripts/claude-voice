@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# claude-voice: start Claude Code for a voice session.
+# Permission mode defaults to bypassPermissions. Set CLAUDE_VOICE_PERMISSION_MODE=default to get prompts back.
+# Settings files are not changed.
+# Usage: claude-voice [--profile voicemode|hook|banshee|pipecat] [claude args...]
+set -euo pipefail
+
+scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+repoDir="$(dirname "$scriptDir")"
+promptDir="$repoDir/configs/prompts"
+profile="${CLAUDE_VOICE_PROFILE:-pipecat}"
+permissionMode="${CLAUDE_VOICE_PERMISSION_MODE:-bypassPermissions}"
+case "$permissionMode" in
+  default|acceptEdits|plan|bypassPermissions) ;;
+  *) echo "claude-voice: invalid CLAUDE_VOICE_PERMISSION_MODE: $permissionMode" >&2; exit 2 ;;
+esac
+
+if [[ "${1:-}" == "--profile" ]]; then
+  profile="${2:?--profile needs a value}"
+  shift 2
+fi
+
+prompt="$(cat "$promptDir/voice-style.md")"
+if [[ -f "$promptDir/$profile.md" ]]; then
+  prompt+=$'\n\n'"$(cat "$promptDir/$profile.md")"
+fi
+
+if [[ "$profile" == "pipecat" ]]; then
+  "$scriptDir/voice-up" >/dev/null || exit 1
+  echo "claude-voice: say or type \"let's talk\", then open http://localhost:7860 and click Connect." >&2
+fi
+
+if [[ "$profile" == "voicemode" ]]; then
+  for url in http://127.0.0.1:2022/health http://127.0.0.1:8880/health; do
+    if ! curl -fsS -m 2 -o /dev/null "$url"; then
+      echo "claude-voice: local voice service not responding at $url. Run: voice-up" >&2
+      exit 1
+    fi
+  done
+fi
+
+extraArgs=()
+# Profiles with a config dir get their MCP server and hooks for this session only (no global registration).
+if [[ -f "$repoDir/configs/$profile/mcp.json" ]]; then
+  extraArgs+=(--mcp-config "$repoDir/configs/$profile/mcp.json")
+fi
+if [[ -f "$repoDir/configs/$profile/settings.json" ]]; then
+  # __REPO__ in profile settings is replaced so hook paths work wherever this repo is cloned.
+  extraArgs+=(--settings "$(sed "s#__REPO__#$repoDir#g" "$repoDir/configs/$profile/settings.json")")
+fi
+
+exec claude --permission-mode "$permissionMode" --append-system-prompt "$prompt" ${extraArgs[@]+"${extraArgs[@]}"} "$@"

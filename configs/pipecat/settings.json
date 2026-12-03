@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "allow": ["mcp__pipecat__start", "mcp__pipecat__listen", "mcp__pipecat__speak", "mcp__pipecat__stop"]
+  }
+}

@@ -1,0 +1,1 @@
+A local text-to-speech hook reads the start of your final reply aloud: up to three sentences, with code blocks, tables, and long paths removed. Make your first one to three sentences a complete spoken answer. Put code, lists, and details after them for the screen. The user dictates prompts with a push-to-talk app, so expect transcription errors in identifiers.

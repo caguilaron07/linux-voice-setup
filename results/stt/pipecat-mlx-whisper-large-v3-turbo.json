@@ -1,0 +1,264 @@
+{
+  "summary": {
+    "label": "pipecat-mlx-whisper-large-v3-turbo",
+    "engine": "mlx",
+    "date": "2026-12-03",
+    "samples": 30,
+    "phrasesAllKeywords": "25/30",
+    "keywordRecall": 0.929,
+    "medianSeconds": 0.365,
+    "note": "in-process transcription time per file after one warm-up"
+  },
+  "results": [
+    {
+      "phrase": 0,
+      "voice": "Samantha",
+      "said": "What does the parseDuration function do?",
+      "heard": "What does the parse duration function do?",
+      "missing": [],
+      "seconds": 0.351
+    },
+    {
+      "phrase": 0,
+      "voice": "Daniel",
+      "said": "What does the parseDuration function do?",
+      "heard": "What does the parse duration function do?",
+      "missing": [],
+      "seconds": 0.351
+    },
+    {
+      "phrase": 1,
+      "voice": "Samantha",
+      "said": "Open source slash lib slash use WebRTC session dot ts.",
+      "heard": "open source slash lib slash use web RTC session dot TS.",
+      "missing": [],
+      "seconds": 0.368
+    },
+    {
+      "phrase": 1,
+      "voice": "Daniel",
+      "said": "Open source slash lib slash use WebRTC session dot ts.",
+      "heard": "open source slash lib slash use webrtc session.ts",
+      "missing": [],
+      "seconds": 0.364
+    },
+    {
+      "phrase": 2,
+      "voice": "Samantha",
+      "said": "Run pnpm install and then npx tsc.",
+      "heard": "Run pnpm install and then npxtsc.",
+      "missing": [],
+      "seconds": 0.361
+    },
+    {
+      "phrase": 2,
+      "voice": "Daniel",
+      "said": "Run pnpm install and then npx tsc.",
+      "heard": "Run pnpm install and then npxtsc.",
+      "missing": [],
+      "seconds": 0.362
+    },
+    {
+      "phrase": 3,
+      "voice": "Samantha",
+      "said": "Check the kubectl config and the nginx dot conf file.",
+      "heard": "Check the kubectl config and the nginks.conf file",
+      "missing": [
+        "nginx"
+      ],
+      "seconds": 0.372
+    },
+    {
+      "phrase": 3,
+      "voice": "Daniel",
+      "said": "Check the kubectl config and the nginx dot conf file.",
+      "heard": "Check the kubectl config and the mginx.conf file.",
+      "missing": [
+        "nginx"
+      ],
+      "seconds": 0.381
+    },
+    {
+      "phrase": 4,
+      "voice": "Samantha",
+      "said": "Rename getServerSideProps to loadPageData.",
+      "heard": "Rename GetServerSideProps to load page data.",
+      "missing": [],
+      "seconds": 0.375
+    },
+    {
+      "phrase": 4,
+      "voice": "Daniel",
+      "said": "Rename getServerSideProps to loadPageData.",
+      "heard": "Rename get server side props to load page data.",
+      "missing": [],
+      "seconds": 0.363
+    },
+    {
+      "phrase": 5,
+      "voice": "Samantha",
+      "said": "Add a zod schema for the OAuth callback.",
+      "heard": "Add a ZOD schema for the OAuth callback.",
+      "missing": [],
+      "seconds": 0.368
+    },
+    {
+      "phrase": 5,
+      "voice": "Daniel",
+      "said": "Add a zod schema for the OAuth callback.",
+      "heard": "Add a ZOD schema for the OAuth callback.",
+      "missing": [],
+      "seconds": 0.372
+    },
+    {
+      "phrase": 6,
+      "voice": "Samantha",
+      "said": "Turn on strict mode in tsconfig dot json.",
+      "heard": "Turn on strict mode in psconfig.json",
+      "missing": [
+        "tsconfig"
+      ],
+      "seconds": 0.365
+    },
+    {
+      "phrase": 6,
+      "voice": "Daniel",
+      "said": "Turn on strict mode in tsconfig dot json.",
+      "heard": "Turn on strict mode in config.json",
+      "missing": [
+        "tsconfig"
+      ],
+      "seconds": 0.355
+    },
+    {
+      "phrase": 7,
+      "voice": "Samantha",
+      "said": "What is in the dot env dot local file?",
+      "heard": "what is in the .env.local file.",
+      "missing": [],
+      "seconds": 0.367
+    },
+    {
+      "phrase": 7,
+      "voice": "Daniel",
+      "said": "What is in the dot env dot local file?",
+      "heard": "What is in the .env.local file?",
+      "missing": [],
+      "seconds": 0.367
+    },
+    {
+      "phrase": 8,
+      "voice": "Samantha",
+      "said": "Use the Upstash Redis client in the Neon Postgres handler.",
+      "heard": "Use the upstache re-dis client in the neon postgres handler.",
+      "missing": [
+        "upstash"
+      ],
+      "seconds": 0.379
+    },
+    {
+      "phrase": 8,
+      "voice": "Daniel",
+      "said": "Use the Upstash Redis client in the Neon Postgres handler.",
+      "heard": "Use the Upstash Redis client in the Neon Postgres handler.",
+      "missing": [],
+      "seconds": 0.381
+    },
+    {
+      "phrase": 9,
+      "voice": "Samantha",
+      "said": "Fix the useEffect dependency array warning.",
+      "heard": "Fix the useEffectDependencyArray warning.",
+      "missing": [],
+      "seconds": 0.363
+    },
+    {
+      "phrase": 9,
+      "voice": "Daniel",
+      "said": "Fix the useEffect dependency array warning.",
+      "heard": "Fix the UseEffectDependencyArray warning.",
+      "missing": [],
+      "seconds": 0.365
+    },
+    {
+      "phrase": 10,
+      "voice": "Samantha",
+      "said": "Explain onIceCandidate in the candidate queue.",
+      "heard": "Explain on ice candidate in the candidate queue.",
+      "missing": [],
+      "seconds": 0.356
+    },
+    {
+      "phrase": 10,
+      "voice": "Daniel",
+      "said": "Explain onIceCandidate in the candidate queue.",
+      "heard": "Explain on ice candidate in the candidate queue.",
+      "missing": [],
+      "seconds": 0.355
+    },
+    {
+      "phrase": 11,
+      "voice": "Samantha",
+      "said": "Run the long task script with npm run long-task.",
+      "heard": "Run the long task script with npm run long task.",
+      "missing": [],
+      "seconds": 0.366
+    },
+    {
+      "phrase": 11,
+      "voice": "Daniel",
+      "said": "Run the long task script with npm run long-task.",
+      "heard": "Run the long task script with npm run long task.",
+      "missing": [],
+      "seconds": 0.367
+    },
+    {
+      "phrase": 12,
+      "voice": "Samantha",
+      "said": "Show me the git diff for loadEnvConfig.",
+      "heard": "Show me the git diff for loadenv config",
+      "missing": [],
+      "seconds": 0.359
+    },
+    {
+      "phrase": 12,
+      "voice": "Daniel",
+      "said": "Show me the git diff for loadEnvConfig.",
+      "heard": "Show me the git diff for loadenv config.",
+      "missing": [],
+      "seconds": 0.365
+    },
+    {
+      "phrase": 13,
+      "voice": "Samantha",
+      "said": "Set UPSTASH_REDIS_REST_URL in the environment.",
+      "heard": "Set up stash redis rest url in the environment.",
+      "missing": [],
+      "seconds": 0.37
+    },
+    {
+      "phrase": 13,
+      "voice": "Daniel",
+      "said": "Set UPSTASH_REDIS_REST_URL in the environment.",
+      "heard": "Set up stash redis rest url in the environment.",
+      "missing": [],
+      "seconds": 0.369
+    },
+    {
+      "phrase": 14,
+      "voice": "Samantha",
+      "said": "Revert the last commit on the main branch.",
+      "heard": "Revert the last commit on the main branch.",
+      "missing": [],
+      "seconds": 0.36
+    },
+    {
+      "phrase": 14,
+      "voice": "Daniel",
+      "said": "Revert the last commit on the main branch.",
+      "heard": "Revert the last commit on the main branch.",
+      "missing": [],
+      "seconds": 0.359
+    }
+  ]
+}

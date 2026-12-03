@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# uninstall.sh: fully remove the voice setup installed by scripts/setup.sh.
+# Usage: scripts/uninstall.sh [--dry-run] [--yes]
+# Removes the Pipecat uv tool, model files, caches, and command symlinks. This repo is left in place.
+# Nothing in ~/.claude is touched: setup.sh never changes Claude Code settings or MCP registrations.
+set -uo pipefail
+
+repoDir="$(cd "$(dirname "$0")/.." && pwd)"
+dryRun=0
+assumeYes=0
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) dryRun=1 ;;
+    --yes) assumeYes=1 ;;
+    *) echo "usage: uninstall.sh [--dry-run] [--yes]" >&2; exit 2 ;;
+  esac
+done
+
+run() {
+  if [[ $dryRun == 1 ]]; then printf 'would run: %s\n' "$*"; else "$@"; fi
+}
+
+cat <<EOF
+This removes:
+  - the running voice server (voice-down)
+  - uv tool pipecat-ai-mcp-server and its virtualenv
+  - Hugging Face cache entry mlx-community/whisper-large-v3-turbo (about 1.6 GB)
+  - ~/.local/share/claude-voice (Kokoro model files), ~/.cache/kokoro-onnx, ~/.cache/claude-voice
+  - ~/.local/bin/{claude-voice,voice-up,voice-down} if they point into this repo
+EOF
+if [[ $dryRun == 0 && $assumeYes == 0 ]]; then
+  read -r -p "Continue? [y/N] " answer
+  [[ "$answer" =~ ^[Yy]$ ]] || { echo "Nothing removed."; exit 0; }
+fi
+
+run "$repoDir/scripts/voice-down"
+
+hfCli="$HOME/.local/share/uv/tools/pipecat-ai-mcp-server/bin/hf"
+if [[ -x "$hfCli" ]]; then
+  run "$hfCli" cache rm model/mlx-community/whisper-large-v3-turbo --yes
+fi
+command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^pipecat-ai-mcp-server ' && run uv tool uninstall pipecat-ai-mcp-server
+
+for path in "$HOME/.local/share/claude-voice" "$HOME/.cache/kokoro-onnx" "$HOME/.cache/claude-voice"; do
+  [[ -e "$path" ]] && run rm -rf "$path"
+done
+
+for cmd in claude-voice voice-up voice-down; do
+  link="$HOME/.local/bin/$cmd"
+  [[ -L "$link" && "$(readlink "$link")" == "$repoDir/scripts/$cmd" ]] && run rm -f "$link"
+done
+
+cat <<'EOF'
+Done. Left in place on purpose:
+  - this repo
+  - Homebrew ffmpeg (used by the STT benchmark): brew uninstall ffmpeg
+  - uv's download cache: uv cache clean
+  - macOS microphone permission for your browser (System Settings > Privacy & Security > Microphone)
+EOF

@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "__REPO__/scripts/hooks/speak.sh stop", "async": true } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "__REPO__/scripts/hooks/speak.sh hush", "timeout": 5 } ] }
+    ]
+  }
+}

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# voice-up: start the Pipecat MCP server in the background if it is not already running.
+# MCP: localhost:9090. Browser audio: localhost:7860 (opens after Claude calls start()).
+# Server output (which includes transcripts at DEBUG level) goes to /dev/null unless CLAUDE_VOICE_DEBUG=1,
+# in which case it goes to ~/.cache/claude-voice/pipecat.log. Delete that file after debugging.
+set -euo pipefail
+stateDir="$HOME/.cache/claude-voice"
+mkdir -p "$stateDir"
+if lsof -nP -iTCP:9090 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "voice-up: already running on localhost:9090"
+  exit 0
+fi
+command -v pipecat-mcp-server >/dev/null || { echo "voice-up: pipecat-mcp-server not installed; run scripts/setup.sh" >&2; exit 1; }
+logTarget=/dev/null
+[[ "${CLAUDE_VOICE_DEBUG:-0}" == "1" ]] && logTarget="$stateDir/pipecat.log"
+# Models are pre-downloaded by setup; stop Hugging Face hub calls and opt out of any telemetry.
+HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
+  nohup pipecat-mcp-server >"$logTarget" 2>&1 &
+echo $! >"$stateDir/pipecat.pid"
+for _ in $(seq 1 40); do
+  lsof -nP -iTCP:9090 -sTCP:LISTEN >/dev/null 2>&1 && { echo "voice-up: running (pid $(cat "$stateDir/pipecat.pid"))"; exit 0; }
+  sleep 0.25
+done
+echo "voice-up: server did not start; rerun with CLAUDE_VOICE_DEBUG=1 and check $stateDir/pipecat.log" >&2
+exit 1

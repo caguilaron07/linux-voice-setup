@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# voice-down: stop the Pipecat MCP server and its audio child process. Safe to run when nothing is running.
+set -uo pipefail
+stateDir="$HOME/.cache/claude-voice"
+pids="$(pgrep -f 'pipecat-mcp-server' || true) $(pgrep -f 'pipecat-ai-mcp-server/bin/python -c from multiprocessing' || true)"
+[[ -f "$stateDir/pipecat.pid" ]] && pids+=" $(cat "$stateDir/pipecat.pid")"
+stopped=0
+for pid in $pids; do
+  kill "$pid" 2>/dev/null && stopped=1
+done
+rm -f "$stateDir/pipecat.pid"
+sleep 1
+if lsof -nP -iTCP:9090 -iTCP:7860 -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "voice-down: ports still open; forcing" >&2
+  lsof -nP -t -iTCP:9090 -iTCP:7860 -sTCP:LISTEN | xargs kill -9 2>/dev/null
+fi
+[[ $stopped == 1 ]] && echo "voice-down: stopped" || echo "voice-down: nothing was running"
+"$(dirname "$0")/hooks/speak.sh" hush 2>/dev/null || true
+exit 0

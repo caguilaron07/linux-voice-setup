@@ -1,0 +1,8 @@
+backups-local/
+*.wav
+*.mp3
+*.log
+.venv/
+results/raw/
+models/
+.DS_Store

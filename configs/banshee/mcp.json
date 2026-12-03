@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "banshee": {
+      "type": "stdio",
+      "command": "/Applications/Banshee.app/Contents/MacOS/banshee-mcp-shim",
+      "args": []
+    }
+  }
+}

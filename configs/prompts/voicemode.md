@@ -1,0 +1,1 @@
+Use the voicemode `converse` tool for every spoken reply, with wait_for_response true so you hear the next request. Stop calling it only when the user says goodbye or asks to switch back to text. While a long task runs, do not call converse; report when it finishes.
