@@ -1,0 +1,287 @@
+{
+  "summary": {
+    "label": "faster-whisper-distil-large-v3-cuda",
+    "engine": "faster-whisper",
+    "model": "Systran/faster-distil-whisper-large-v3",
+    "device": "cuda",
+    "date": "2026-12-03",
+    "samples": 30,
+    "phrasesAllKeywords": "16/30",
+    "keywordRecall": 0.757,
+    "medianSeconds": 0.511,
+    "note": "in-process transcription time per file after one warm-up"
+  },
+  "results": [
+    {
+      "phrase": 0,
+      "voice": "af_heart",
+      "said": "What does the parseDuration function do?",
+      "heard": "What does the parse duration function do?",
+      "missing": [],
+      "seconds": 0.496
+    },
+    {
+      "phrase": 0,
+      "voice": "am_michael",
+      "said": "What does the parseDuration function do?",
+      "heard": "What does the parse duration function do?",
+      "missing": [],
+      "seconds": 0.496
+    },
+    {
+      "phrase": 1,
+      "voice": "af_heart",
+      "said": "Open source slash lib slash use WebRTC session dot ts.",
+      "heard": "Open source slash lib slash use webRTC session.tson.ts.",
+      "missing": [],
+      "seconds": 0.516
+    },
+    {
+      "phrase": 1,
+      "voice": "am_michael",
+      "said": "Open source slash lib slash use WebRTC session dot ts.",
+      "heard": "Open source slash lib slash use webrTC session.tson.ts.",
+      "missing": [],
+      "seconds": 0.518
+    },
+    {
+      "phrase": 2,
+      "voice": "af_heart",
+      "said": "Run pnpm install and then npx tsc.",
+      "heard": "Run PNPM install, and then NPXTSC.",
+      "missing": [],
+      "seconds": 0.507
+    },
+    {
+      "phrase": 2,
+      "voice": "am_michael",
+      "said": "Run pnpm install and then npx tsc.",
+      "heard": "Run PNPM install, and then NPXTSC.",
+      "missing": [],
+      "seconds": 0.511
+    },
+    {
+      "phrase": 3,
+      "voice": "af_heart",
+      "said": "Check the kubectl config and the nginx dot conf file.",
+      "heard": "Check the Cubectal config and the EngineX.comf file.",
+      "missing": [
+        "kubectl",
+        "nginx"
+      ],
+      "seconds": 0.51
+    },
+    {
+      "phrase": 3,
+      "voice": "am_michael",
+      "said": "Check the kubectl config and the nginx dot conf file.",
+      "heard": "Check the Cubectal config and the EngineX.com file.",
+      "missing": [
+        "kubectl",
+        "nginx"
+      ],
+      "seconds": 0.507
+    },
+    {
+      "phrase": 4,
+      "voice": "af_heart",
+      "said": "Rename getServerSideProps to loadPageData.",
+      "heard": "Rename get server side props to load page data.",
+      "missing": [],
+      "seconds": 0.5
+    },
+    {
+      "phrase": 4,
+      "voice": "am_michael",
+      "said": "Rename getServerSideProps to loadPageData.",
+      "heard": "Rename gets server side props to load page data.",
+      "missing": [
+        "getserversideprops"
+      ],
+      "seconds": 0.507
+    },
+    {
+      "phrase": 5,
+      "voice": "af_heart",
+      "said": "Add a zod schema for the OAuth callback.",
+      "heard": "Add a Zod schema for the Oath callback.",
+      "missing": [
+        "oauth"
+      ],
+      "seconds": 0.519
+    },
+    {
+      "phrase": 5,
+      "voice": "am_michael",
+      "said": "Add a zod schema for the OAuth callback.",
+      "heard": "Add a Zod schema for the Oath callback.",
+      "missing": [
+        "oauth"
+      ],
+      "seconds": 0.509
+    },
+    {
+      "phrase": 6,
+      "voice": "af_heart",
+      "said": "Turn on strict mode in tsconfig dot json.",
+      "heard": "Turn on strict mode in tisconfig.json.json.",
+      "missing": [
+        "tsconfig"
+      ],
+      "seconds": 0.523
+    },
+    {
+      "phrase": 6,
+      "voice": "am_michael",
+      "said": "Turn on strict mode in tsconfig dot json.",
+      "heard": "Turn on strict mode in tisconfig.json.json.",
+      "missing": [
+        "tsconfig"
+      ],
+      "seconds": 0.519
+    },
+    {
+      "phrase": 7,
+      "voice": "af_heart",
+      "said": "What is in the dot env dot local file?",
+      "heard": "What is in the .enve.local file?",
+      "missing": [],
+      "seconds": 0.511
+    },
+    {
+      "phrase": 7,
+      "voice": "am_michael",
+      "said": "What is in the dot env dot local file?",
+      "heard": "What is in the dot-inv dot local file?",
+      "missing": [
+        "env"
+      ],
+      "seconds": 0.506
+    },
+    {
+      "phrase": 8,
+      "voice": "af_heart",
+      "said": "Use the Upstash Redis client in the Neon Postgres handler.",
+      "heard": "Use the upstash Riddie's client in the neon Postgres handler.",
+      "missing": [
+        "redis"
+      ],
+      "seconds": 0.519
+    },
+    {
+      "phrase": 8,
+      "voice": "am_michael",
+      "said": "Use the Upstash Redis client in the Neon Postgres handler.",
+      "heard": "Use the upstash Ritty's client in the neon Posker's handler.",
+      "missing": [
+        "redis",
+        "postgres"
+      ],
+      "seconds": 0.522
+    },
+    {
+      "phrase": 9,
+      "voice": "af_heart",
+      "said": "Fix the useEffect dependency array warning.",
+      "heard": "Fix the Use Effect Dependency Array Warning.",
+      "missing": [],
+      "seconds": 0.521
+    },
+    {
+      "phrase": 9,
+      "voice": "am_michael",
+      "said": "Fix the useEffect dependency array warning.",
+      "heard": "Fix the Use Effect Dependency Array Warning.",
+      "missing": [],
+      "seconds": 0.516
+    },
+    {
+      "phrase": 10,
+      "voice": "af_heart",
+      "said": "Explain onIceCandidate in the candidate queue.",
+      "heard": "Explain on ICE candidate in the candidate queue.",
+      "missing": [],
+      "seconds": 0.504
+    },
+    {
+      "phrase": 10,
+      "voice": "am_michael",
+      "said": "Explain onIceCandidate in the candidate queue.",
+      "heard": "Explain on Ice Candidate in the Candidate Q.",
+      "missing": [
+        "candidatequeue"
+      ],
+      "seconds": 0.526
+    },
+    {
+      "phrase": 11,
+      "voice": "af_heart",
+      "said": "Run the long task script with npm run long-task.",
+      "heard": "Run the Long Task script with NPM Run Long Task.",
+      "missing": [],
+      "seconds": 0.511
+    },
+    {
+      "phrase": 11,
+      "voice": "am_michael",
+      "said": "Run the long task script with npm run long-task.",
+      "heard": "Run the Long Task script with NPM Run Long Task.",
+      "missing": [],
+      "seconds": 0.525
+    },
+    {
+      "phrase": 12,
+      "voice": "af_heart",
+      "said": "Show me the git diff for loadEnvConfig.",
+      "heard": "Show me the Git diff for Load Ends Config.",
+      "missing": [
+        "loadenvconfig"
+      ],
+      "seconds": 0.51
+    },
+    {
+      "phrase": 12,
+      "voice": "am_michael",
+      "said": "Show me the git diff for loadEnvConfig.",
+      "heard": "Show me the Git diff for Load Env config.",
+      "missing": [],
+      "seconds": 0.501
+    },
+    {
+      "phrase": 13,
+      "voice": "af_heart",
+      "said": "Set UPSTASH_REDIS_REST_URL in the environment.",
+      "heard": "Set up Stash Ritty's Rest URL in the environment.",
+      "missing": [
+        "redis"
+      ],
+      "seconds": 0.529
+    },
+    {
+      "phrase": 13,
+      "voice": "am_michael",
+      "said": "Set UPSTASH_REDIS_REST_URL in the environment.",
+      "heard": "Set up Stash Riddies Rest URL in the environment.",
+      "missing": [
+        "redis"
+      ],
+      "seconds": 0.516
+    },
+    {
+      "phrase": 14,
+      "voice": "af_heart",
+      "said": "Revert the last commit on the main branch.",
+      "heard": "Revert the last commit on the main branch.",
+      "missing": [],
+      "seconds": 0.5
+    },
+    {
+      "phrase": 14,
+      "voice": "am_michael",
+      "said": "Revert the last commit on the main branch.",
+      "heard": "revert the last commit on the main branch.",
+      "missing": [],
+      "seconds": 0.505
+    }
+  ]
+}

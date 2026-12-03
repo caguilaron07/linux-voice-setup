@@ -1,0 +1,299 @@
+{
+  "summary": {
+    "label": "faster-whisper-distil-small.en-cpu",
+    "engine": "faster-whisper",
+    "model": "distil-small.en",
+    "device": "cpu",
+    "date": "2026-12-03",
+    "samples": 30,
+    "phrasesAllKeywords": "12/30",
+    "keywordRecall": 0.643,
+    "medianSeconds": 0.86,
+    "note": "in-process transcription time per file after one warm-up"
+  },
+  "results": [
+    {
+      "phrase": 0,
+      "voice": "af_heart",
+      "said": "What does the parseDuration function do?",
+      "heard": "What does the parse duration function do?",
+      "missing": [],
+      "seconds": 1.097
+    },
+    {
+      "phrase": 0,
+      "voice": "am_michael",
+      "said": "What does the parseDuration function do?",
+      "heard": "What does the parse duration function do?",
+      "missing": [],
+      "seconds": 1.024
+    },
+    {
+      "phrase": 1,
+      "voice": "af_heart",
+      "said": "Open source slash lib slash use WebRTC session dot ts.",
+      "heard": "Open source slash lip slash, lip slash, use webRTC session dot TS.",
+      "missing": [],
+      "seconds": 1.206
+    },
+    {
+      "phrase": 1,
+      "voice": "am_michael",
+      "said": "Open source slash lib slash use WebRTC session dot ts.",
+      "heard": "Open source slash lib slash use web rTC session dot t s",
+      "missing": [],
+      "seconds": 1.143
+    },
+    {
+      "phrase": 2,
+      "voice": "af_heart",
+      "said": "Run pnpm install and then npx tsc.",
+      "heard": "Run P&P M install and then NPXTSC.",
+      "missing": [
+        "pnpm"
+      ],
+      "seconds": 1.082
+    },
+    {
+      "phrase": 2,
+      "voice": "am_michael",
+      "said": "Run pnpm install and then npx tsc.",
+      "heard": "Run P&P M install and then NPXTSC.",
+      "missing": [
+        "pnpm"
+      ],
+      "seconds": 1.122
+    },
+    {
+      "phrase": 3,
+      "voice": "af_heart",
+      "said": "Check the kubectl config and the nginx dot conf file.",
+      "heard": "Check the Cubectal config and the EngineX.com file.",
+      "missing": [
+        "kubectl",
+        "nginx"
+      ],
+      "seconds": 1.122
+    },
+    {
+      "phrase": 3,
+      "voice": "am_michael",
+      "said": "Check the kubectl config and the nginx dot conf file.",
+      "heard": "Check the cubectal config and the engineX.com file.",
+      "missing": [
+        "kubectl",
+        "nginx"
+      ],
+      "seconds": 1.104
+    },
+    {
+      "phrase": 4,
+      "voice": "af_heart",
+      "said": "Rename getServerSideProps to loadPageData.",
+      "heard": "Rename Get Server Side Props to load page data.",
+      "missing": [],
+      "seconds": 1.076
+    },
+    {
+      "phrase": 4,
+      "voice": "am_michael",
+      "said": "Rename getServerSideProps to loadPageData.",
+      "heard": "Rename gets server side prompts to load page data.",
+      "missing": [
+        "getserversideprops"
+      ],
+      "seconds": 1.135
+    },
+    {
+      "phrase": 5,
+      "voice": "af_heart",
+      "said": "Add a zod schema for the OAuth callback.",
+      "heard": "Addisad schema for the Ohoth callback.",
+      "missing": [
+        "zod",
+        "oauth"
+      ],
+      "seconds": 1.12
+    },
+    {
+      "phrase": 5,
+      "voice": "am_michael",
+      "said": "Add a zod schema for the OAuth callback.",
+      "heard": "Add a Zod schema for the O-Orth callback.",
+      "missing": [
+        "oauth"
+      ],
+      "seconds": 1.151
+    },
+    {
+      "phrase": 6,
+      "voice": "af_heart",
+      "said": "Turn on strict mode in tsconfig dot json.",
+      "heard": "Turn on strict mode in T's config.jason.",
+      "missing": [],
+      "seconds": 1.103
+    },
+    {
+      "phrase": 6,
+      "voice": "am_michael",
+      "said": "Turn on strict mode in tsconfig dot json.",
+      "heard": "Turn on strict mode in T's config.json.",
+      "missing": [],
+      "seconds": 0.873
+    },
+    {
+      "phrase": 7,
+      "voice": "af_heart",
+      "said": "What is in the dot env dot local file?",
+      "heard": "What is in the dot and dot local file?",
+      "missing": [
+        "env"
+      ],
+      "seconds": 0.831
+    },
+    {
+      "phrase": 7,
+      "voice": "am_michael",
+      "said": "What is in the dot env dot local file?",
+      "heard": "What is in the dot inve dot local file?",
+      "missing": [
+        "env"
+      ],
+      "seconds": 0.825
+    },
+    {
+      "phrase": 8,
+      "voice": "af_heart",
+      "said": "Use the Upstash Redis client in the Neon Postgres handler.",
+      "heard": "Use the up stash Riddie's client in the neon poster's handler.",
+      "missing": [
+        "redis",
+        "postgres"
+      ],
+      "seconds": 0.86
+    },
+    {
+      "phrase": 8,
+      "voice": "am_michael",
+      "said": "Use the Upstash Redis client in the Neon Postgres handler.",
+      "heard": "Use the up stash, Riddy's client, in the neon poster's handler.",
+      "missing": [
+        "redis",
+        "postgres"
+      ],
+      "seconds": 0.832
+    },
+    {
+      "phrase": 9,
+      "voice": "af_heart",
+      "said": "Fix the useEffect dependency array warning.",
+      "heard": "Fix the use of fact dependency array warning.",
+      "missing": [
+        "useeffect"
+      ],
+      "seconds": 0.811
+    },
+    {
+      "phrase": 9,
+      "voice": "am_michael",
+      "said": "Fix the useEffect dependency array warning.",
+      "heard": "Fix the use effect dependency array warning.",
+      "missing": [],
+      "seconds": 0.832
+    },
+    {
+      "phrase": 10,
+      "voice": "af_heart",
+      "said": "Explain onIceCandidate in the candidate queue.",
+      "heard": "Explain on ICE candidate in the candidate Q.",
+      "missing": [
+        "candidatequeue"
+      ],
+      "seconds": 0.838
+    },
+    {
+      "phrase": 10,
+      "voice": "am_michael",
+      "said": "Explain onIceCandidate in the candidate queue.",
+      "heard": "Explain on ICE candidate in the candidate Q.",
+      "missing": [
+        "candidatequeue"
+      ],
+      "seconds": 0.817
+    },
+    {
+      "phrase": 11,
+      "voice": "af_heart",
+      "said": "Run the long task script with npm run long-task.",
+      "heard": "Run the long task script with NPM run long task.",
+      "missing": [],
+      "seconds": 0.811
+    },
+    {
+      "phrase": 11,
+      "voice": "am_michael",
+      "said": "Run the long task script with npm run long-task.",
+      "heard": "Run the long task script with NPM run long task.",
+      "missing": [],
+      "seconds": 0.851
+    },
+    {
+      "phrase": 12,
+      "voice": "af_heart",
+      "said": "Show me the git diff for loadEnvConfig.",
+      "heard": "Show me the get-diff for load-ends config.",
+      "missing": [
+        "gitdiff",
+        "loadenvconfig"
+      ],
+      "seconds": 0.827
+    },
+    {
+      "phrase": 12,
+      "voice": "am_michael",
+      "said": "Show me the git diff for loadEnvConfig.",
+      "heard": "Show me the get-diff for load and config.",
+      "missing": [
+        "gitdiff",
+        "loadenvconfig"
+      ],
+      "seconds": 0.852
+    },
+    {
+      "phrase": 13,
+      "voice": "af_heart",
+      "said": "Set UPSTASH_REDIS_REST_URL in the environment.",
+      "heard": "Set up stash Riddie's Rest URL in the environment.",
+      "missing": [
+        "redis"
+      ],
+      "seconds": 0.816
+    },
+    {
+      "phrase": 13,
+      "voice": "am_michael",
+      "said": "Set UPSTASH_REDIS_REST_URL in the environment.",
+      "heard": "Set up stash Riddie's Rest URL in the environment.",
+      "missing": [
+        "redis"
+      ],
+      "seconds": 0.806
+    },
+    {
+      "phrase": 14,
+      "voice": "af_heart",
+      "said": "Revert the last commit on the main branch.",
+      "heard": "Revert the last commit on the main branch.",
+      "missing": [],
+      "seconds": 0.816
+    },
+    {
+      "phrase": 14,
+      "voice": "am_michael",
+      "said": "Revert the last commit on the main branch.",
+      "heard": "revert the last commit on the main branch.",
+      "missing": [],
+      "seconds": 0.781
+    }
+  ]
+}
