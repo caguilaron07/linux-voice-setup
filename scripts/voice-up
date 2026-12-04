@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # voice-up: start the Pipecat MCP server in the background if it is not already running.
 # MCP: localhost:9090. Browser audio: localhost:7860 (opens after Claude calls start()).
+# CLAUDE_VOICE_TRANSPORT=local uses the default mic and speakers instead of the browser (wear headphones).
+# CLAUDE_VOICE_STOP_SECS (default 0.8) is the silence, in seconds, that ends a spoken turn.
+# A running server is reused unless CLAUDE_VOICE_TRANSPORT or CLAUDE_VOICE_STOP_SECS asks for something else.
 # Server output (which includes transcripts at DEBUG level) goes to /dev/null unless CLAUDE_VOICE_DEBUG=1,
 # in which case it goes to ~/.cache/claude-voice/pipecat.log. Delete that file after debugging.
 # Speech recognition runs on the NVIDIA GPU when setup.sh installed the CUDA libraries, otherwise on the CPU.
@@ -9,7 +12,29 @@ set -euo pipefail
 scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=scripts/voice-common.sh
 source "$scriptDir/voice-common.sh"
+# Private: the debug log can hold transcripts.
 mkdir -p "$stateDir"
+chmod 700 "$stateDir"
+transport="${CLAUDE_VOICE_TRANSPORT:-browser}"
+case "$transport" in
+  browser|local) ;;
+  *) echo "voice-up: invalid CLAUDE_VOICE_TRANSPORT: $transport (use browser or local)" >&2; exit 2 ;;
+esac
+stopSecs="${CLAUDE_VOICE_STOP_SECS:-0.8}"
+if ! [[ "$stopSecs" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v s="$stopSecs" 'BEGIN { exit !(s >= 0.2 && s <= 3) }'; then
+  echo "voice-up: invalid CLAUDE_VOICE_STOP_SECS: $stopSecs (use seconds from 0.2 to 3, e.g. 0.8)" >&2
+  exit 2
+fi
+if [[ "$transport" == "local" ]] && ! localAudioReady; then
+  echo "voice-up: local audio needs PyAudio, which is not installed. To add it, $localAudioHelp. Browser audio works without it: claude-voice --browser" >&2
+  exit 1
+fi
+# Tray icon (scripts/voice-tray): start it when setup.sh linked it and a desktop session is present.
+# CLAUDE_VOICE_TRAY=0 skips it. A second copy exits on its own.
+if [[ "${CLAUDE_VOICE_TRAY:-1}" != "0" && -e "$HOME/.local/bin/voice-tray" && -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] \
+  && ! pgrep -u "$(id -u)" -f 'voice-tray$' >/dev/null; then
+  nohup "$scriptDir/voice-tray" >/dev/null 2>&1 &
+fi
 serverPid="$(lsof -nP -t -iTCP:9090 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
 audioPid="$(lsof -nP -t -iTCP:7860 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
 # The audio page on 7860 must belong to the running server's child. A leftover child from an
@@ -24,30 +49,72 @@ if [[ -n "$audioPid" && "$(ps -o ppid= -p "$audioPid" 2>/dev/null | tr -d ' ')" 
     exit 1
   fi
 fi
+# Transport and pause length are fixed when the server starts, so a change needs a restart.
+# That drops the voice connection of any Claude session using the running server.
 if [[ -n "$serverPid" ]]; then
-  echo "voice-up: already running on localhost:9090"
-  exit 0
+  read -r runTransport runStopSecs 2>/dev/null < "$stateDir/transport" || true
+  if [[ -z "${runTransport:-}" ]]; then
+    # File missing: read the settings from the server's environment. A server started without the
+    # variable uses the browser. An unreadable environment counts as local, so claude-voice still
+    # stops the mic on exit.
+    if serverEnv="$(tr '\0' '\n' 2>/dev/null <"/proc/$serverPid/environ")"; then
+      runTransport="$(sed -n 's/^CLAUDE_VOICE_TRANSPORT=//p' <<<"$serverEnv" | head -1)"
+      runStopSecs="$(sed -n 's/^CLAUDE_VOICE_STOP_SECS=//p' <<<"$serverEnv" | head -1)"
+      runTransport="${runTransport:-browser}"
+    else
+      runTransport="local"
+    fi
+    runStopSecs="${runStopSecs:-0.8}"
+    echo "$runTransport $runStopSecs" >"$stateDir/transport"
+  fi
+  runStopSecs="${runStopSecs:-0.8}"
+  # Compare the pause as a number, so 0.80 and 0.8 do not force a restart.
+  needRestart=0
+  [[ -n "${CLAUDE_VOICE_TRANSPORT:-}" && "$runTransport" != "$transport" ]] && needRestart=1
+  if [[ -n "${CLAUDE_VOICE_STOP_SECS:-}" ]] && ! awk -v a="$runStopSecs" -v b="$stopSecs" 'BEGIN { exit !(a + 0 == b + 0) }'; then
+    needRestart=1
+  fi
+  if [[ $needRestart == 1 ]]; then
+    echo "voice-up: restarting the voice server for $transport audio, ${stopSecs}s pause" >&2
+    "$scriptDir/voice-down" >/dev/null
+    serverPid=""
+  else
+    echo "voice-up: already running on localhost:9090 ($runTransport audio, ${runStopSecs}s pause)"
+    exit 0
+  fi
 fi
 command -v pipecat-mcp-server >/dev/null || { echo "voice-up: pipecat-mcp-server not installed; run scripts/setup.sh" >&2; exit 1; }
 logTarget=/dev/null
 [[ "${CLAUDE_VOICE_DEBUG:-0}" == "1" ]] && logTarget="$stateDir/pipecat.log"
+rm -f "$stateDir/pending"
 device="$(sttDevice)"
 libPath=""
 if [[ "$device" == "cuda" ]]; then
   libPath="$(cudaLibPath)"
   [[ -n "$libPath" ]] || { echo "voice-up: CLAUDE_VOICE_STT_DEVICE=cuda but the CUDA libraries are not installed; run scripts/setup.sh" >&2; exit 1; }
 fi
+model="$(sttModelFor "$device")"
+# The server runs offline, so a model named in the voice settings must already be downloaded.
+if [[ -z "${CLAUDE_VOICE_STT_MODEL:-}" && "$model" != "$(sttDefaultModel "$device")" ]] && ! sttModelCached "$model"; then
+  echo "voice-up: warning: sttModel $model from the voice settings is not downloaded; using $(sttDefaultModel "$device")" >&2
+  model="$(sttDefaultModel "$device")"
+fi
 # Models are pre-downloaded by setup; stop Hugging Face hub calls and opt out of any telemetry.
-# The patched server reads the CLAUDE_VOICE_STT_* values (scripts/patch-pipecat.sh).
-HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
+# The patched server reads the CLAUDE_VOICE_* values (scripts/patch-pipecat.sh).
+CLAUDE_VOICE_TRANSPORT="$transport" CLAUDE_VOICE_STOP_SECS="$stopSecs" \
+  HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
   CLAUDE_VOICE_STT_DEVICE="$device" \
-  CLAUDE_VOICE_STT_MODEL="$(sttModelFor "$device")" \
+  CLAUDE_VOICE_STT_MODEL="$model" \
   CLAUDE_VOICE_STT_COMPUTE="$(sttComputeType "$device")" \
   LD_LIBRARY_PATH="${libPath}${libPath:+${LD_LIBRARY_PATH:+:}}${LD_LIBRARY_PATH:-}" \
   nohup pipecat-mcp-server >"$logTarget" 2>&1 &
 echo $! >"$stateDir/pipecat.pid"
 for _ in $(seq 1 40); do
-  lsof -nP -iTCP:9090 -sTCP:LISTEN >/dev/null 2>&1 && { echo "voice-up: running (pid $(cat "$stateDir/pipecat.pid"), speech recognition on $device)"; exit 0; }
+  if lsof -nP -iTCP:9090 -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "$transport $stopSecs" >"$stateDir/transport"
+    echo "voice-up: running (pid $(cat "$stateDir/pipecat.pid"), $transport audio, ${stopSecs}s pause, speech recognition on $device)"
+    exit 0
+  fi
   sleep 0.25
 done
 echo "voice-up: server did not start; rerun with CLAUDE_VOICE_DEBUG=1 and check $stateDir/pipecat.log" >&2

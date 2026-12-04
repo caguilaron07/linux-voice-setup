@@ -28,7 +28,8 @@ This removes:
   - uv tool pipecat-ai-mcp-server and its virtualenv (including the CUDA libraries, if installed)
   - Hugging Face cache entries for faster-whisper large-v3-turbo and small.en (about 2.1 GB)
   - ~/.local/share/claude-voice (Kokoro model files), ~/.cache/kokoro-onnx, ~/.cache/claude-voice
-  - ~/.local/bin/{claude-voice,voice-up,voice-down} if they point into this repo
+  - ~/.config/claude-voice (voice settings)
+  - ~/.local/bin/{claude-voice,voice-up,voice-down,voice-config,voice-mute,voice-tray} if they point into this repo
 EOF
 if [[ $dryRun == 0 && $assumeYes == 0 ]]; then
   read -r -p "Continue? [y/N] " answer
@@ -36,6 +37,8 @@ if [[ $dryRun == 0 && $assumeYes == 0 ]]; then
 fi
 
 run "$repoDir/scripts/voice-down"
+# The tray icon, if it runs from this repo.
+run pkill -u "$(id -u)" -f "$repoDir/scripts/voice-tray\$" || true
 
 hfCli="$HOME/.local/share/uv/tools/pipecat-ai-mcp-server/bin/hf"
 if [[ -x "$hfCli" ]]; then
@@ -45,11 +48,11 @@ if [[ -x "$hfCli" ]]; then
 fi
 command -v uv >/dev/null && uv tool list 2>/dev/null | grep -q '^pipecat-ai-mcp-server ' && run uv tool uninstall pipecat-ai-mcp-server
 
-for path in "$HOME/.local/share/claude-voice" "$HOME/.cache/kokoro-onnx" "$HOME/.cache/claude-voice"; do
+for path in "$HOME/.local/share/claude-voice" "$HOME/.cache/kokoro-onnx" "$HOME/.cache/claude-voice" "$HOME/.config/claude-voice"; do
   [[ -e "$path" ]] && run rm -rf "$path"
 done
 
-for cmd in claude-voice voice-up voice-down; do
+for cmd in claude-voice voice-up voice-down voice-config voice-mute voice-tray; do
   link="$HOME/.local/bin/$cmd"
   [[ -L "$link" && "$(readlink "$link")" == "$repoDir/scripts/$cmd" ]] && run rm -f "$link"
 done
@@ -57,7 +60,8 @@ done
 cat <<'EOF'
 Done. Left in place on purpose:
   - this repo
-  - system packages (jq, curl, lsof)
+  - system packages (jq, curl, lsof, and portaudio-devel or python3-pyside6 if you added them)
+  - any keyboard shortcut you bound to voice-mute (remove it in your desktop's shortcut settings)
   - uv's download cache: uv cache clean
   - the microphone permission your browser stored for http://localhost:7860 (remove it in the browser's site settings)
   - any other faster-whisper model you set with CLAUDE_VOICE_STT_MODEL: hf cache ls

@@ -7,6 +7,7 @@ toolDir="$HOME/.local/share/uv/tools/pipecat-ai-mcp-server"
 toolPython="$toolDir/bin/python"
 modelsDir="$HOME/.local/share/claude-voice/models"
 stateDir="$HOME/.cache/claude-voice"
+voiceConfigFile="$HOME/.config/claude-voice/voice.json"
 # Default faster-whisper models, picked with scripts/bench/stt_bench.py (see results/stt/ and docs/notes.md).
 sttModelCuda="large-v3-turbo"
 sttModelCpu="small.en"
@@ -34,12 +35,41 @@ sttDevice() {
   if [[ -n "$(cudaLibPath)" ]] && hasNvidiaGpu; then printf 'cuda'; else printf 'cpu'; fi
 }
 
-# sttModelFor: print the faster-whisper model for a device. CLAUDE_VOICE_STT_MODEL overrides it with any
-# faster-whisper model name or Hugging Face repo in CTranslate2 format.
-sttModelFor() {
-  if [[ -n "${CLAUDE_VOICE_STT_MODEL:-}" ]]; then printf '%s' "$CLAUDE_VOICE_STT_MODEL"; return; fi
+# sttDefaultModel: print the default faster-whisper model for a device.
+sttDefaultModel() {
   if [[ "$1" == "cuda" ]]; then printf '%s' "$sttModelCuda"; else printf '%s' "$sttModelCpu"; fi
 }
+
+# sttConfigModel: print the sttModel set in the voice config (scripts/voice-config). Prints nothing when
+# the key is unset or "auto", or when the file is missing or unreadable.
+sttConfigModel() {
+  [[ -f "$voiceConfigFile" ]] || return 0
+  jq -r '(.sttModel? // empty) | select(type == "string" and . != "" and . != "auto")' "$voiceConfigFile" 2>/dev/null || true
+}
+
+# sttModelCached: succeed when faster-whisper can load the named model without the network.
+sttModelCached() {
+  HF_HUB_OFFLINE=1 "$toolPython" -I -c "import sys; from faster_whisper.utils import download_model; download_model(sys.argv[1], local_files_only=True)" "$1" >/dev/null 2>&1
+}
+
+# sttModelFor: print the faster-whisper model for a device. CLAUDE_VOICE_STT_MODEL comes first, then the
+# sttModel voice setting, then the device default. Both overrides take any faster-whisper model name or
+# Hugging Face repo in CTranslate2 format.
+sttModelFor() {
+  local configModel
+  if [[ -n "${CLAUDE_VOICE_STT_MODEL:-}" ]]; then printf '%s' "$CLAUDE_VOICE_STT_MODEL"; return; fi
+  configModel="$(sttConfigModel)"
+  if [[ -n "$configModel" ]]; then printf '%s' "$configModel"; return; fi
+  sttDefaultModel "$1"
+}
+
+# localAudioReady: succeed when PyAudio, which local audio (claude-voice --local) needs, is installed.
+localAudioReady() {
+  "$toolPython" -I -c 'import pyaudio' >/dev/null 2>&1
+}
+
+# localAudioHelp: the one-line fix shown when local audio is asked for but PyAudio is missing.
+localAudioHelp="install the PortAudio headers (Fedora or Nobara: sudo dnf install portaudio-devel; Debian or Ubuntu: sudo apt install portaudio19-dev) and rerun scripts/setup.sh"
 
 # sttComputeType: print the CTranslate2 compute type for a device. CLAUDE_VOICE_STT_COMPUTE overrides it.
 sttComputeType() {

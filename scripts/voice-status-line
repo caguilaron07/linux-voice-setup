@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# voice-status-line: Claude Code status line for voice sessions. claude-voice runs it every second.
+# Shows whether Claude is speaking, listening, or the mic is muted, from flag files the patched voice
+# server writes to ~/.cache/claude-voice. Prints nothing when the voice server is not running.
+stateDir="$HOME/.cache/claude-voice"
+cat >/dev/null  # Claude Code sends session JSON on stdin; this line does not use it.
+
+# The PID file counts only while it names the voice server, so a stale file shows nothing.
+serverPid="$(cat "$stateDir/pipecat.pid" 2>/dev/null)"
+[[ -n "$serverPid" ]] && grep -qa 'pipecat-ai-mcp-server/' "/proc/$serverPid/cmdline" 2>/dev/null || exit 0
+
+if [[ ! -e "$stateDir/active" ]]; then
+  printf '%s\n' $'\e[2m'"Voice off, mic closed"$'\e[0m'
+  exit 0
+fi
+
+tick=$(( $(date +%s) % 4 ))
+reset=$'\e[0m'
+if [[ -e "$stateDir/speaking" ]]; then
+  bars=("▁▃▅▇" "▃▅▇▅" "▅▇▅▃" "▇▅▃▁")
+  printf '%s %s %s\n' $'\e[1;33m'"🔊 Claude is speaking" "${bars[$tick]}" "$reset"
+elif [[ -e "$stateDir/muted" ]]; then
+  printf '%s\n' $'\e[1;31m'"✕ Mic muted (voice-mute to unmute)$reset"
+elif [[ -e "$stateDir/listening" ]]; then
+  (( tick % 2 )) && dot="●" || dot="○"
+  printf '%s\n' $'\e[1;32m'"$dot Listening$reset"
+else
+  printf '%s\n' $'\e[2m'"Voice on, working$reset"
+fi

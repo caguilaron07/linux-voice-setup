@@ -1,5 +1,11 @@
 {
   "permissions": {
     "allow": ["mcp__pipecat__start", "mcp__pipecat__listen", "mcp__pipecat__speak", "mcp__pipecat__stop"]
-  }
+  },
+  "hooks": {
+    "PostToolUse": [
+      { "hooks": [ { "type": "command", "command": "__REPO__/scripts/hooks/voice-pending.sh", "timeout": 5 } ] }
+    ]
+  },
+  "statusLine": { "type": "command", "command": "__REPO__/scripts/voice-status-line", "refreshInterval": 1 }
 }

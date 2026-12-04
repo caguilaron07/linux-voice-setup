@@ -2,12 +2,15 @@
 # claude-voice: start Claude Code for a voice session.
 # Permission mode defaults to bypassPermissions. Set CLAUDE_VOICE_PERMISSION_MODE=default to get prompts back.
 # Settings files are not changed.
-# Usage: claude-voice [--profile pipecat|hook|voicemode] [claude args...]
+# CLAUDE_VOICE_TRANSPORT=local runs audio through the default mic and speakers instead of a browser tab (headphones).
+# With local audio, the voice server stops when the last local claude-voice session exits, so the mic does not stay live.
+# Usage: claude-voice [--local|--browser] [--profile pipecat|hook|voicemode] [claude args...]
 set -euo pipefail
 
 scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 repoDir="$(dirname "$scriptDir")"
 promptDir="$repoDir/configs/prompts"
+stateDir="$HOME/.cache/claude-voice"
 profile="${CLAUDE_VOICE_PROFILE:-pipecat}"
 permissionMode="${CLAUDE_VOICE_PERMISSION_MODE:-bypassPermissions}"
 case "$permissionMode" in
@@ -15,19 +18,37 @@ case "$permissionMode" in
   *) echo "claude-voice: invalid CLAUDE_VOICE_PERMISSION_MODE: $permissionMode" >&2; exit 2 ;;
 esac
 
-if [[ "${1:-}" == "--profile" ]]; then
-  profile="${2:?--profile needs a value}"
-  shift 2
-fi
+# Leading claude-voice flags; everything after them goes to claude.
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile) profile="${2:?--profile needs a value}"; shift 2 ;;
+    --local) export CLAUDE_VOICE_TRANSPORT=local; shift ;;
+    --browser) export CLAUDE_VOICE_TRANSPORT=browser; shift ;;
+    *) break ;;
+  esac
+done
 
 prompt="$(cat "$promptDir/voice-style.md")"
 if [[ -f "$promptDir/$profile.md" ]]; then
   prompt+=$'\n\n'"$(cat "$promptDir/$profile.md")"
 fi
 
+runningTransport=""
 if [[ "$profile" == "pipecat" ]]; then
   "$scriptDir/voice-up" >/dev/null || exit 1
-  echo "claude-voice: say or type \"let's talk\", then open http://localhost:7860 and click Connect." >&2
+  # voice-up always records the transport; if the file is unreadable, assume local so the mic gets stopped.
+  read -r runningTransport _ 2>/dev/null < "$stateDir/transport" || true
+  runningTransport="${runningTransport:-local}"
+  # Speech queued for an earlier session must not make this one call listen() before start().
+  rm -f "$stateDir/pending"
+  if [[ "$runningTransport" == "local" ]]; then
+    audioStep="tell them in the terminal that audio uses this computer's default mic and speakers, that headphones are needed because there is no echo cancellation, and that the first start loads models"
+    echo "claude-voice: put on headphones, then say or type \"let's talk\". Audio uses the default mic and speakers; the mic stops when you quit Claude." >&2
+  else
+    audioStep="tell them in the terminal to open http://localhost:7860 in their browser and allow the microphone (the first connection downloads models)"
+    echo "claude-voice: say or type \"let's talk\", then open http://localhost:7860 and click Connect." >&2
+  fi
+  prompt="${prompt//__AUDIO_STEP__/$audioStep}"
 fi
 
 if [[ "$profile" == "voicemode" ]]; then
@@ -45,8 +66,35 @@ if [[ -f "$repoDir/configs/$profile/mcp.json" ]]; then
   extraArgs+=(--mcp-config "$repoDir/configs/$profile/mcp.json")
 fi
 if [[ -f "$repoDir/configs/$profile/settings.json" ]]; then
-  # __REPO__ in profile settings is replaced so hook paths work wherever this repo is cloned.
-  extraArgs+=(--settings "$(sed "s#__REPO__#$repoDir#g" "$repoDir/configs/$profile/settings.json")")
+  # __REPO__ in profile settings becomes the shell-quoted repo path, so hook commands work wherever
+  # this repo is cloned, including paths with spaces or characters that are special to sed or JSON.
+  settings="$(jq --arg repo "$(printf '%q' "$repoDir")" \
+    'walk(if type == "string" then gsub("__REPO__"; $repo) else . end)' "$repoDir/configs/$profile/settings.json")" \
+    || { echo "claude-voice: could not read configs/$profile/settings.json" >&2; exit 1; }
+  extraArgs+=(--settings "$settings")
 fi
 
-exec claude --permission-mode "$permissionMode" --append-system-prompt "$prompt" ${extraArgs[@]+"${extraArgs[@]}"} "$@"
+claudeArgs=(--permission-mode "$permissionMode" --append-system-prompt "$prompt" ${extraArgs[@]+"${extraArgs[@]}"} "$@")
+if [[ "$runningTransport" != "local" ]]; then
+  exec claude "${claudeArgs[@]}"
+fi
+# Local audio captures the room mic until the server stops. Several sessions can share one server,
+# so each registers itself and the last one to exit, however it exits, stops the server.
+sessionsDir="$stateDir/sessions"
+mkdir -p "$sessionsDir"
+touch "$sessionsDir/$$"
+stopIfLast() {
+  rm -f "$sessionsDir/$$"
+  local f
+  for f in "$sessionsDir"/*; do
+    [[ -e "$f" ]] || continue
+    if kill -0 "${f##*/}" 2>/dev/null; then return 0; fi
+    rm -f "$f"
+  done
+  "$scriptDir/voice-down" >/dev/null
+}
+trap stopIfLast EXIT
+# Ctrl-C belongs to Claude; the shell only waits. TERM and HUP still end the session.
+trap ':' INT
+trap 'exit 143' TERM HUP
+claude "${claudeArgs[@]}"

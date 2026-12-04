@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# voice-config: show or change the voice settings in ~/.config/claude-voice/voice.json.
+# Usage:
+#   voice-config                  show the current settings
+#   voice-config voices           list the Kokoro voices
+#   voice-config set KEY VALUE    set voice, speed (0.5 to 2.0), sttModel, or noiseSuppression (true|false)
+#   voice-config reset            remove the file and go back to the defaults
+# voice, speed and noiseSuppression apply the next time voice starts (say "goodbye", then "let's talk").
+# sttModel applies the next time the voice server starts (voice-down, then claude-voice).
+# The voice server checks the file again at start and falls back to the default for any bad value.
+set -euo pipefail
+
+scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# shellcheck source=scripts/voice-common.sh
+source "$scriptDir/voice-common.sh"
+[[ -x "$toolPython" ]] || { echo "voice-config: pipecat-ai-mcp-server not installed; run scripts/setup.sh" >&2; exit 1; }
+voicesFile="$modelsDir/voices-v1.0.bin"
+
+case "${1:-show}" in
+  show|voices|set) ;;
+  reset) rm -f "$voiceConfigFile"; echo "Removed $voiceConfigFile; defaults apply at the next voice start."; exit 0 ;;
+  -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "voice-config: unknown command: $1 (try --help)" >&2; exit 2 ;;
+esac
+
+# -I keeps the interpreter from importing anything from the current directory.
+HF_HUB_OFFLINE=1 exec "$toolPython" -I - "$voiceConfigFile" "$voicesFile" "$sttModelCuda" "$sttModelCpu" "$@" <<'PY'
+import json, os, sys
+
+configFile, voicesFile, sttModelCuda, sttModelCpu = sys.argv[1:5]
+args = sys.argv[5:] or ["show"]
+# "auto" leaves the speech recognition model to voice-up: one default per device.
+defaults = {"voice": "af_heart", "speed": 1.0, "sttModel": "auto", "noiseSuppression": False}
+
+def fail(message):
+    print(f"voice-config: {message}", file=sys.stderr)
+    sys.exit(1)
+
+def loadVoices():
+    try:
+        import numpy as np
+        with np.load(voicesFile) as voices:
+            return sorted(voices.files)
+    except Exception as e:
+        fail(f"cannot read voices from {voicesFile}: {e}; run scripts/setup.sh")
+
+def loadConfig():
+    if not os.path.exists(configFile):
+        return {}
+    try:
+        with open(configFile) as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("not a JSON object")
+        return data
+    except Exception as e:
+        fail(f"{configFile} is unreadable ({e}); fix it or run: voice-config reset")
+
+def whisperCached(model):
+    """True when faster-whisper can load the model without the network (HF_HUB_OFFLINE is set)."""
+    try:
+        from faster_whisper.utils import download_model
+        download_model(model, local_files_only=True)
+        return True
+    except Exception:
+        return False
+
+def noiseSuppressionAvailable():
+    try:
+        from pyrnnoise import RNNoise  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+command = args[0]
+if command == "voices":
+    # Kokoro names start with a language and gender code, for example af = American female, bm = British male.
+    print("\n".join(loadVoices()))
+elif command == "show":
+    config = loadConfig()
+    for key, default in defaults.items():
+        source = "set" if key in config else "default"
+        value = config.get(key, default)
+        note = f"; {sttModelCuda} on the GPU, {sttModelCpu} on the CPU" if key == "sttModel" and value == "auto" else ""
+        print(f"{key:17} {json.dumps(value)}  ({source}{note})")
+    unknown = sorted(set(config) - set(defaults))
+    if unknown:
+        print(f"ignored keys: {', '.join(unknown)}")
+elif command == "set":
+    if len(args) != 3:
+        fail("usage: voice-config set KEY VALUE")
+    key, raw = args[1], args[2]
+    applies = "Applies at the next voice start."
+    if key == "voice":
+        if raw not in loadVoices():
+            fail(f"unknown voice {raw!r}; list them with: voice-config voices")
+        value = raw
+    elif key == "speed":
+        try:
+            value = float(raw)
+        except ValueError:
+            fail(f"speed must be a number, got {raw!r}")
+        if not 0.5 <= value <= 2.0:
+            fail("speed must be 0.5 to 2.0")
+    elif key == "sttModel":
+        if raw != "auto" and not whisperCached(raw):
+            fail(f"Whisper model {raw!r} is not downloaded; the server runs offline and cannot fetch it")
+        value = raw
+        applies = "Applies the next time the voice server starts: voice-down, then claude-voice."
+    elif key == "noiseSuppression":
+        if raw.lower() not in ("true", "false"):
+            fail("noiseSuppression must be true or false")
+        value = raw.lower() == "true"
+        if value and not noiseSuppressionAvailable():
+            fail("RNNoise does not import in this install (it needs av below 17); rerun scripts/setup.sh")
+    else:
+        fail(f"unknown key {key!r}; keys: {', '.join(defaults)}")
+    config = loadConfig()
+    config[key] = value
+    os.makedirs(os.path.dirname(configFile), exist_ok=True)
+    tmpFile = configFile + ".tmp"
+    with open(tmpFile, "w") as f:
+        json.dump(config, f, indent=2)
+        f.write("\n")
+    os.replace(tmpFile, configFile)
+    print(f"{key} = {json.dumps(value)}. {applies}")
+PY
