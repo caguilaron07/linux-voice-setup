@@ -198,3 +198,81 @@ def test_changed_upstream_code_stops_without_writing(workDir):
     assert result.returncode != 0
     assert "expected code for the speed patch not found" in result.stderr
     assert snapshot(workDir) == before
+
+
+def patchedAgent(root: pathlib.Path) -> str:
+    patchedOnce(root)
+    return (root / sourceFiles["agent"]).read_text()
+
+
+def methodBody(agent: str, name: str) -> str:
+    """Source of one PipecatMCPAgent method, up to the next method."""
+    start = agent.index(f"    async def {name}(")
+    return agent[start:agent.index("\n    async def ", start + 1)]
+
+
+def test_stop_latches_voice_off_until_the_next_start(workDir):
+    agent = patchedAgent(workDir)
+    assert "self._lvsStopped = True" in methodBody(agent, "stop")
+    assert "self._lvsStopped = False" in methodBody(agent, "start")
+    for name in ("_lvsListen", "speak"):
+        body = methodBody(agent, name)
+        assert 'getattr(self, "_lvsStopped", False)' in body
+        # The latch must come before the upstream auto-start, or the mic reopens first.
+        assert body.index("_lvsStopped") < body.index("await self.start()")
+
+
+def test_state_flags_are_cleared_on_disconnect_and_on_start(workDir):
+    agent = patchedAgent(workDir)
+    disconnect = agent[agent.index("async def on_disconnected("):agent.index("@user_aggregator.event_handler")]
+    for flag in ("active", "speaking", "pending"):
+        assert f'lvsSetState("{flag}", False)' in disconnect
+    start = methodBody(agent, "start")
+    for flag in ("speaking", "listening", "pending"):
+        assert f'lvsSetState("{flag}", False)' in start
+
+
+def loadVoiceConfig(agent: str, home: pathlib.Path):
+    """Run the injected voice config block on its own and return its namespace."""
+    block = agent[agent.index("# linux-voice-setup patch: voice config. ~/.config"):agent.index("# linux-voice-setup patch: mic mute. While")]
+
+    class Logger:
+        warnings = []
+
+        def warning(self, message):
+            self.warnings.append(message)
+
+    class HomeOs:
+        """The os module with expanduser pointed at a temp home."""
+        class path:
+            @staticmethod
+            def expanduser(value):
+                return value.replace("~", str(home), 1)
+
+    scope = {"os": HomeOs, "logger": Logger()}
+    exec(block, scope)
+    return scope
+
+
+def test_voice_config_reads_the_file_and_falls_back_on_bad_values(workDir, tmp_path):
+    scope = loadVoiceConfig(patchedAgent(workDir), tmp_path)
+    assert scope["lvsVoiceConfig"]() == scope["LVS_DEFAULTS"]
+    configFile = tmp_path / ".config/claude-voice/voice.json"
+    configFile.parent.mkdir(parents=True)
+    configFile.write_text('{"voice": "bm_george", "speed": 1.4, "noiseSuppression": true}')
+    assert scope["lvsVoiceConfig"]() == {"voice": "bm_george", "speed": 1.4, "noiseSuppression": True}
+    configFile.write_text('{"voice": "", "speed": 9, "noiseSuppression": "yes"}')
+    assert scope["lvsVoiceConfig"]() == scope["LVS_DEFAULTS"]
+    for broken in ("{not json", "[1, 2]"):
+        configFile.write_text(broken)
+        assert scope["lvsVoiceConfig"]() == scope["LVS_DEFAULTS"]
+    assert scope["logger"].warnings
+
+
+def test_server_defaults_match_voice_config(workDir, tmp_path):
+    serverDefaults = loadVoiceConfig(patchedAgent(workDir), tmp_path)["LVS_DEFAULTS"]
+    text = scriptPath.with_name("voice-config").read_text()
+    line = next(l for l in text.splitlines() if l.startswith("defaults = "))
+    scope = {}
+    exec(line, scope)
+    assert {k: v for k, v in scope["defaults"].items() if k != "sttModel"} == serverDefaults

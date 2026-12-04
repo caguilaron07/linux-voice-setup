@@ -3,7 +3,8 @@
 # MCP: localhost:9090. Browser audio: localhost:7860 (opens after Claude calls start()).
 # CLAUDE_VOICE_TRANSPORT=local uses the default mic and speakers instead of the browser (wear headphones).
 # CLAUDE_VOICE_STOP_SECS (default 0.8) is the silence, in seconds, that ends a spoken turn.
-# A running server is reused unless CLAUDE_VOICE_TRANSPORT or CLAUDE_VOICE_STOP_SECS asks for something else.
+# A running server is reused unless CLAUDE_VOICE_TRANSPORT or CLAUDE_VOICE_STOP_SECS asks for something else,
+# or setup.sh patched the server code after it started. A restart keeps the setting that was not given.
 # Server output (which includes transcripts at DEBUG level) goes to /dev/null unless CLAUDE_VOICE_DEBUG=1,
 # in which case it goes to ~/.cache/claude-voice/pipecat.log. Delete that file after debugging.
 # Speech recognition runs on the NVIDIA GPU when setup.sh installed the CUDA libraries, otherwise on the CPU.
@@ -68,10 +69,12 @@ if [[ -n "$serverPid" ]]; then
     echo "$runTransport $runStopSecs" >"$stateDir/transport"
   fi
   runStopSecs="${runStopSecs:-0.8}"
-  # Compare the pause as a number, so 0.80 and 0.8 do not force a restart.
+  adoptRunningSettings "$runTransport" "$runStopSecs"
   needRestart=0
-  [[ -n "${CLAUDE_VOICE_TRANSPORT:-}" && "$runTransport" != "$transport" ]] && needRestart=1
-  if [[ -n "${CLAUDE_VOICE_STOP_SECS:-}" ]] && ! awk -v a="$runStopSecs" -v b="$stopSecs" 'BEGIN { exit !(a + 0 == b + 0) }'; then
+  if runningSettingsDiffer "$runTransport" "$runStopSecs"; then
+    needRestart=1
+  elif serverOlderThanCode "$serverPid"; then
+    echo "voice-up: the voice server predates the installed patches; restarting it to load them" >&2
     needRestart=1
   fi
   if [[ $needRestart == 1 ]]; then

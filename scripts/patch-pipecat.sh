@@ -12,14 +12,16 @@
 #  7. Touch an empty flag file (~/.cache/claude-voice/pending) while speech waits in the queue, so the
 #     PostToolUse hook can tell Claude to listen mid-task. The words themselves stay in memory.
 #  8. On stop(), after the pipeline drains, drop unheard speech and remove that flag, so speech left
-#     when privacy mode starts never triggers the hook or replays on the next listen().
+#     when privacy mode starts never triggers the hook or replays on the next listen(). After stop(),
+#     listen() and speak() no longer restart the pipeline on their own; only a new start() does.
 #  9. Mic mute: while ~/.cache/claude-voice/muted exists (scripts/voice-mute), replace mic audio with
 #     silence before voice detection and speech-to-text, so nothing said is heard or queued.
 # 10. Voice config: ~/.config/claude-voice/voice.json (scripts/voice-config) sets the Kokoro voice, speaking
 #     speed, and RNNoise noise suppression. Read on every start(); bad values fall back.
 # 11. Voice state: empty `active`, `listening`, and `speaking` flag files in ~/.cache/claude-voice while voice
 #     is on, while listen() waits, and while Claude's voice plays, so the terminal status line
-#     (scripts/voice-status-line) and the tray icon (scripts/voice-tray) can show them.
+#     (scripts/voice-status-line) and the tray icon (scripts/voice-tray) can show them. The flags are
+#     cleared on stop(), when the browser disconnects, and when a new start() begins.
 # Every target is checked before any file is written, so a Pipecat version change never leaves a
 # half-patched install. Rerun after any `uv tool install --reinstall pipecat-ai-mcp-server`.
 set -euo pipefail
@@ -54,6 +56,11 @@ dedupeNew = ("            # linux-voice-setup patch: drop an utterance already q
              "                self._lvsLastUtterance = (norm, _t.monotonic())\n"
              "                await self._user_speech_queue.put(message.content)")
 
+latchAnchor = ("        if not self._started:\n            await self.start()\n\n"
+               "        if not self._pipeline_task:\n"
+               "            raise RuntimeError(\"Pipecat MCP Agent not initialized\")\n\n")
+latchMessage = ('"[Voice is off and the mic is closed. Do not call listen() or speak() again. '
+                'Call start() only when the user asks for voice.]"')
 stopAnchor = "        self._started = False\n        logger.info(\"Pipecat MCP Agent stopped\")\n"
 micMuteClass = '''
 # linux-voice-setup patch: mic mute. While ~/.cache/claude-voice/muted exists, mic audio becomes silence
@@ -314,6 +321,40 @@ patches = [
      "            video_out_enabled=True,\n"
      "            # linux-voice-setup patch: noise suppression only when the voice config turns it on.\n"
      "            audio_in_filter=RNNoiseFilter() if lvsVoiceConfig()[\"noiseSuppression\"] else None,\n"),
+    ("privacy latch", agentPath,
+     "        lvsSetState(\"active\", False)\n",
+     "        lvsSetState(\"active\", False)\n"
+     "        # linux-voice-setup patch: privacy latch. After stop(), only a new start() turns voice back on.\n"
+     "        self._lvsStopped = True\n"),
+    ("listen latch", agentPath,
+     latchAnchor + "        text = await self._user_speech_queue.get()\n",
+     "        # linux-voice-setup patch: listen latch. Upstream would restart the pipeline, and the mic, here.\n"
+     "        if getattr(self, \"_lvsStopped\", False):\n"
+     f"            return {latchMessage}\n"
+     + latchAnchor + "        text = await self._user_speech_queue.get()\n"),
+    ("speak latch", agentPath,
+     latchAnchor + "        await self._pipeline_task.queue_frames(\n",
+     "        # linux-voice-setup patch: speak latch. Nothing is spoken and the mic stays closed after stop().\n"
+     "        if getattr(self, \"_lvsStopped\", False):\n"
+     "            return\n"
+     + latchAnchor + "        await self._pipeline_task.queue_frames(\n"),
+    ("start reset", agentPath,
+     "        lvsSetState(\"active\", True)  # linux-voice-setup patch: voice is on, for the status line\n",
+     "        lvsSetState(\"active\", True)  # linux-voice-setup patch: voice is on, for the status line\n"
+     "        # linux-voice-setup patch: start reset. A pipeline that ended without stop() can leave flags behind.\n"
+     "        self._lvsStopped = False\n"
+     "        lvsSetState(\"speaking\", False)\n"
+     "        lvsSetState(\"listening\", False)\n"
+     "        lvsSetState(\"pending\", False)\n"),
+    ("disconnect clear", agentPath,
+     "                await self._user_speech_queue.put(self._DISCONNECT_SENTINEL)\n"
+     "                await self._pipeline_task.cancel()\n",
+     "                await self._user_speech_queue.put(self._DISCONNECT_SENTINEL)\n"
+     "                await self._pipeline_task.cancel()\n"
+     "                # linux-voice-setup patch: disconnect clear. The browser left, so voice is off.\n"
+     "                lvsSetState(\"speaking\", False)\n"
+     "                lvsSetState(\"pending\", False)\n"
+     "                lvsSetState(\"active\", False)\n"),
 ]
 
 texts = {p: p.read_text() for p in {runPath, agentPath, ipcPath, kokoroPath}}

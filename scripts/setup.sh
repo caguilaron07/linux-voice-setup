@@ -115,7 +115,7 @@ say "Applying local patches"
 patchOut="$("$repoDir/scripts/patch-pipecat.sh" 2>&1)" || { printf '%s\n' "$patchOut" >&2; die "patching failed"; }
 grep '^patch-pipecat' <<<"$patchOut"
 if grep -qE 'patch (applied|updated)' <<<"$patchOut" && lsof -nP -iTCP:9090 -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "    the running voice server still has the old code; restart it with voice-down"
+  echo "    the running voice server still has the old code; the next claude-voice or voice-up restarts it"
 fi
 
 say "Kokoro model files"

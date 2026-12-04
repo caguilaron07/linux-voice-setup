@@ -30,7 +30,8 @@ if [[ -x "$toolPython" ]]; then
   ipcPy="$("$toolPython" -c 'import pipecat_mcp_server.agent_ipc as i; print(i.__file__)' 2>/dev/null | tail -1)"
   grep -q "linux-voice-setup patch: local audio (PyAudio)" "$ipcPy" && pass "local audio patch applied (agent_ipc)" || fail "local audio patch missing in agent_ipc; run scripts/patch-pipecat.sh"
   for marker in "0.2 s of silence cut turns" "ignore the mic while Claude speaks" "speech-waiting flag" "drop speech left unheard" \
-                "no runner args means local audio" "an empty flag tells the PostToolUse hook" "mic mute" "voice config" "voice state"; do
+                "no runner args means local audio" "an empty flag tells the PostToolUse hook" "mic mute" "voice config" "voice state" \
+                "privacy latch" "listen latch" "speak latch" "start reset" "disconnect clear"; do
     grep -q "linux-voice-setup patch: .*$marker" "$agentPy" && pass "patch applied: $marker" || fail "patch missing ($marker); run scripts/patch-pipecat.sh"
   done
   av="$(version av)"

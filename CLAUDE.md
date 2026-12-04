@@ -105,7 +105,7 @@ The patched server, the hook, the status line, `voice-mute` and the tray icon ta
 
 The flag is shared by every session on the server, so the hook stays silent for subagents (`agent_id` set), for sessions other than the one in `voice-session`, and right after `listen()` itself. `claude-voice` and `voice-up` delete a leftover `pending` at start so a new session never calls `listen()` before `start()`.
 
-Privacy mode is prompt-driven (`configs/prompts/pipecat.md`): Claude calls `stop()` and waits for a typed "resume". The stop patch drops unheard speech and clears `pending`, so nothing replays afterwards.
+Privacy mode is prompt-driven (`configs/prompts/pipecat.md`): Claude calls `stop()` and waits for a typed "resume". The stop patch drops unheard speech and clears `pending`, so nothing replays afterwards. The server enforces the mic-off part: after `stop()`, the patched `listen()` and `speak()` return without restarting the pipeline, and only a new `start()` turns voice back on.
 
 ### Mute, status line and tray
 
@@ -137,7 +137,7 @@ The first three patches (STUN, dedupe, STT settings) keep the exact text of the 
 
 The patcher checks every target before writing any file, so a version change never leaves a half-patched install. Each patch is idempotent and fails loudly when the expected upstream code is missing. A whole-block patch carries a marker (the block's first line), which lets a rerun replace an older version of the block in place. Every patch comment starts with `linux-voice-setup patch:`, and `diagnose.sh` greps for those markers. Changing a marker's wording means updating `diagnose.sh` too.
 
-`uv tool install --reinstall` wipes the patches, so `setup.sh` always reruns the patch script. After changing a patch, run the pytest suite and the smoke test. A running server keeps the old code until `voice-down`.
+`uv tool install --reinstall` wipes the patches, so `setup.sh` always reruns the patch script. After changing a patch, run the pytest suite and the smoke test. A running server keeps the old code until it restarts. `voice-up` compares the server's start time with the patched files and restarts a server that is older.
 
 ### Privacy invariants
 

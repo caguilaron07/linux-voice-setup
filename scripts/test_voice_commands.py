@@ -6,6 +6,7 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import time
 import unittest
 
 scriptsDir = pathlib.Path(__file__).parent
@@ -134,6 +135,71 @@ class VoiceStatusLineTest(VoiceCommandTest):
         self.startFakeServer()
         self.setFlags("active", "listening", "muted", "speaking")
         self.assertIn("Claude is speaking", self.statusLine())
+
+
+class VoiceUpRestartTest(unittest.TestCase):
+    """The helpers in voice-common.sh that decide whether voice-up reuses or restarts a running server."""
+
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.sleeper = None
+
+    def tearDown(self):
+        if self.sleeper is not None:
+            self.sleeper.kill()
+            self.sleeper.wait()
+        self.home.cleanup()
+
+    def decide(self, runTransport, runStopSecs, **env):
+        """Return (transport, stopSecs, restart) as voice-up computes them against a running server."""
+        script = ('source "$1"; transport="${CLAUDE_VOICE_TRANSPORT:-browser}"; stopSecs="${CLAUDE_VOICE_STOP_SECS:-0.8}"; '
+                  'adoptRunningSettings "$2" "$3"; restart=no; runningSettingsDiffer "$2" "$3" && restart=yes; '
+                  'echo "$transport $stopSecs $restart"')
+        result = subprocess.run(["bash", "-c", script, "bash", str(scriptsDir / "voice-common.sh"), runTransport, runStopSecs],
+                                capture_output=True, text=True, env={"HOME": self.home.name, "PATH": "/usr/bin:/bin", **env})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return tuple(result.stdout.split())
+
+    def test_no_settings_reuses_a_local_server(self):
+        self.assertEqual(self.decide("local", "1.2"), ("local", "1.2", "no"))
+
+    def test_a_new_pause_keeps_the_running_transport(self):
+        self.assertEqual(self.decide("local", "0.8", CLAUDE_VOICE_STOP_SECS="1.2"), ("local", "1.2", "yes"))
+
+    def test_a_new_transport_keeps_the_running_pause(self):
+        self.assertEqual(self.decide("browser", "1.5", CLAUDE_VOICE_TRANSPORT="local"), ("local", "1.5", "yes"))
+
+    def test_the_same_pause_written_differently_is_not_a_change(self):
+        self.assertEqual(self.decide("browser", "0.8", CLAUDE_VOICE_STOP_SECS="0.80"), ("browser", "0.80", "no"))
+
+    def test_a_corrupt_transport_file_falls_back_to_the_defaults(self):
+        self.assertEqual(self.decide("garbage", "soon"), ("browser", "0.8", "yes"))
+
+    def serverIsOlder(self, fileAge):
+        """Run serverOlderThanCode for a live process and a patched file fileAge seconds newer than now."""
+        package = pathlib.Path(self.home.name, ".local/share/uv/tools/pipecat-ai-mcp-server/lib/python3.12/site-packages",
+                               "pipecat_mcp_server")
+        package.mkdir(parents=True)
+        agent = package / "agent.py"
+        agent.touch()
+        self.sleeper = subprocess.Popen(["sleep", "60"])
+        stamp = time.time() + fileAge
+        os.utime(agent, (stamp, stamp))
+        result = subprocess.run(["bash", "-c", 'source "$1"; serverOlderThanCode "$2"', "bash",
+                                 str(scriptsDir / "voice-common.sh"), str(self.sleeper.pid)],
+                                env={"HOME": self.home.name, "PATH": "/usr/bin:/bin"})
+        return result.returncode == 0
+
+    def test_a_server_started_before_the_code_was_patched_is_stale(self):
+        self.assertTrue(self.serverIsOlder(120))
+
+    def test_a_server_started_after_the_code_was_patched_is_current(self):
+        self.assertFalse(self.serverIsOlder(-120))
+
+    def test_a_process_that_is_gone_is_not_reported_stale(self):
+        result = subprocess.run(["bash", "-c", 'source "$1"; serverOlderThanCode 4194399', "bash",
+                                 str(scriptsDir / "voice-common.sh")], env={"HOME": self.home.name, "PATH": "/usr/bin:/bin"})
+        self.assertNotEqual(result.returncode, 0)
 
 
 class VoiceTrayStateTest(unittest.TestCase):

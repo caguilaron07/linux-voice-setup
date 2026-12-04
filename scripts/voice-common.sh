@@ -76,3 +76,30 @@ sttComputeType() {
   if [[ -n "${CLAUDE_VOICE_STT_COMPUTE:-}" ]]; then printf '%s' "$CLAUDE_VOICE_STT_COMPUTE"; return; fi
   if [[ "$1" == "cuda" ]]; then printf 'float16'; else printf 'int8'; fi
 }
+
+# Fill in transport and stopSecs from the running server ($1 transport, $2 pause) wherever the caller's
+# environment did not ask for a value, so a restart for one setting keeps the other.
+adoptRunningSettings() {
+  if [[ -z "${CLAUDE_VOICE_TRANSPORT:-}" && ( "$1" == "browser" || "$1" == "local" ) ]]; then transport="$1"; fi
+  if [[ -z "${CLAUDE_VOICE_STOP_SECS:-}" && "$2" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then stopSecs="$2"; fi
+}
+
+# True when the running server ($1 transport, $2 pause) differs from the wanted transport and stopSecs.
+# The pause is compared as a number, so 0.80 and 0.8 are the same.
+runningSettingsDiffer() {
+  [[ "$1" != "$transport" ]] && return 0
+  ! awk -v a="$2" -v b="$stopSecs" 'BEGIN { exit !(a + 0 == b + 0) }'
+}
+
+# True when a patched Pipecat source file changed after process $1 started: the server still runs the
+# old code, which may lack the mic mute and the state flags the status line trusts.
+serverOlderThanCode() {
+  local startedAt file
+  startedAt="$(LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null)" || return 1
+  startedAt="$(date -d "$startedAt" +%s 2>/dev/null)" || return 1
+  for file in "$toolDir"/lib/python*/site-packages/pipecat_mcp_server/{agent.py,agent_ipc.py,processors/kokoro_tts.py} \
+              "$toolDir"/lib/python*/site-packages/pipecat/runner/run.py; do
+    [[ -e "$file" && "$(stat -c %Y "$file")" -gt "$startedAt" ]] && return 0
+  done
+  return 1
+}

@@ -270,6 +270,13 @@ async def run() -> int:
             await asyncio.sleep(0.5)
             leftover = [name for name in ("pending", "active", "listening", "speaking") if flagSet(name)]
             failures += check(not leftover, f"stop(): unheard speech dropped and state flags cleared (left: {leftover or 'none'})")
+            # Privacy latch: upstream speak() and listen() would restart the pipeline, and the mic, on their own.
+            await asyncio.wait_for(session.call_tool("speak", {"text": "This must stay silent."}), 20)
+            latched = await asyncio.wait_for(session.call_tool("listen", {}), 20)
+            await asyncio.sleep(2)
+            latchText = " ".join(getattr(item, "text", "") for item in latched.content)
+            failures += check("Voice is off" in latchText and not flagSet("active") and not flagSet("speaking"),
+                              "stop(): speak() and listen() do not turn voice back on")
         finally:
             (stateDir / "muted").unlink(missing_ok=True)
             if not stopped:
