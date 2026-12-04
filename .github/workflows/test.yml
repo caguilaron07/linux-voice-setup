@@ -1,0 +1,42 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # The tests need only bash, jq, and Python. The voice server itself is not installed here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python -m pip install --disable-pip-version-check pytest==9.0.3
+
+      - name: Check shell script syntax
+        run: |
+          for f in scripts/*.sh scripts/hooks/*.sh scripts/claude-voice scripts/voice-config \
+                   scripts/voice-down scripts/voice-mute scripts/voice-status-line scripts/voice-up; do
+            bash -n "$f" || { echo "::error file=$f::bash syntax error"; exit 1; }
+          done
+
+      - name: Check Python script syntax
+        run: python -m py_compile scripts/voice-tray scripts/smoke_test.py
+
+      - name: Run tests
+        run: python -m pytest -q
