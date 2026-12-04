@@ -8,9 +8,13 @@ stateDir="$HOME/.cache/claude-voice"
 flag="$stateDir/pending"
 owner="$stateDir/voice-session"
 input="$(cat)"
-field() { jq -r --arg k "$1" '.[$k] // empty' <<<"$input" 2>/dev/null || true; }
-toolName="$(field tool_name)"
-sessionId="$(field session_id)"
+# This runs after every tool call. Nearly always no speech waits and the tool is not start(): leave
+# before starting jq.
+[[ -f "$flag" || "$input" == *mcp__pipecat__start* ]] || exit 0
+# One jq call for the three fields. The unit separator keeps empty fields in place.
+toolName="" sessionId="" agentId=""
+IFS=$'\x1f' read -r toolName sessionId agentId < <(
+  jq -r '[.tool_name, .session_id, .agent_id] | map(. // "" | tostring) | join("\u001f")' <<<"$input" 2>/dev/null) || true
 if [[ "$toolName" == "mcp__pipecat__start" ]]; then
   [[ -n "$sessionId" ]] && printf '%s\n' "$sessionId" >"$owner"
   exit 0
@@ -18,8 +22,8 @@ fi
 [[ -f "$flag" ]] || exit 0
 # listen() itself clears the flag; never nag right after it.
 [[ "$toolName" == "mcp__pipecat__listen" ]] && exit 0
-[[ -n "$(field agent_id)" ]] && exit 0
-if [[ -f "$owner" && -n "$sessionId" && "$(cat "$owner")" != "$sessionId" ]]; then
+[[ -n "$agentId" ]] && exit 0
+if [[ -f "$owner" && -n "$sessionId" && "$(<"$owner")" != "$sessionId" ]]; then
   exit 0
 fi
 printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"The user spoke while you were working. Call mcp__pipecat__listen now, before any other tool, to hear what they said. Then follow it: stop, change course, answer, or continue the task."}}'

@@ -6,7 +6,9 @@
 # Mute stays on until it is turned off, even across voice server restarts.
 # Without a terminal (a keyboard shortcut), the result is shown as a desktop notification.
 set -euo pipefail
-stateDir="$HOME/.cache/claude-voice"
+scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# shellcheck source=scripts/voice-common.sh
+source "$scriptDir/voice-common.sh"
 muteFile="$stateDir/muted"
 
 isMuted() { [[ -e "$muteFile" ]]; }
@@ -21,13 +23,21 @@ report() {
   fi
 }
 
+# A failed change must be seen, also under a keyboard shortcut where stderr goes nowhere.
+failed() {
+  echo "voice-mute: $1" >&2
+  if [[ ! -t 1 ]] && command -v notify-send >/dev/null; then
+    notify-send -a "Claude voice" -u critical "Mic mute did not change" "$1" 2>/dev/null || true
+  fi
+  exit 1
+}
+
 setMuted() {
   if [[ "$1" == 1 ]]; then
-    mkdir -p "$stateDir"
-    chmod 700 "$stateDir"
-    : >"$muteFile" || { echo "voice-mute: could not create $muteFile" >&2; exit 1; }
+    ensureStateDir 2>/dev/null || failed "could not create $stateDir; the mic is NOT muted"
+    { : >"$muteFile"; } 2>/dev/null || failed "could not create $muteFile; the mic is NOT muted"
   else
-    rm -f "$muteFile" || { echo "voice-mute: could not remove $muteFile" >&2; exit 1; }
+    rm -f "$muteFile" 2>/dev/null || failed "could not remove $muteFile; the mic is still muted"
   fi
 }
 

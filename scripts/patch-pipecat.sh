@@ -36,15 +36,11 @@ print(r.__file__); print(a.__file__); print(i.__file__); print(k.__file__)' 2>&1
   exit 1
 }
 # The last four lines are the paths; import-time log lines may come first.
-runPath="$(tail -4 <<<"$probeOut" | sed -n 1p)"
-agentPath="$(tail -4 <<<"$probeOut" | sed -n 2p)"
-ipcPath="$(tail -4 <<<"$probeOut" | sed -n 3p)"
-kokoroPath="$(tail -4 <<<"$probeOut" | sed -n 4p)"
-"$toolPython" - "$runPath" "$agentPath" "$ipcPath" "$kokoroPath" <<'PY'
+mapfile -t patchPaths < <(tail -4 <<<"$probeOut")
+"$toolPython" - "${patchPaths[@]}" <<'PY'
 import pathlib, sys
 
 runPath, agentPath, ipcPath, kokoroPath = (pathlib.Path(p) for p in sys.argv[1:5])
-flagPath = '"~/.cache/claude-voice/pending"'
 vadNew = ("                # linux-voice-setup patch: 0.2 s of silence cut turns mid-sentence; default 0.8 s.\n"
           "                vad_analyzer=SileroVADAnalyzer(params=VADParams(stop_secs=float(os.environ.get(\"CLAUDE_VOICE_STOP_SECS\", \"0.8\")))),\n")
 dedupeNew = ("            # linux-voice-setup patch: drop an utterance already queued or heard in the last 15 s.\n"
@@ -68,7 +64,6 @@ micMuteClass = '''
 import time as _lvsTime
 
 from pipecat.frames.frames import InputAudioRawFrame as _LvsAudioFrame
-from pipecat.processors.frame_processor import FrameProcessor as _LvsFrameProcessor
 
 
 class LvsMicMute(_LvsFrameProcessor):
@@ -101,7 +96,7 @@ voiceStateCode = '''
 # line (scripts/voice-status-line) that Claude is listening or speaking. No speech content is written.
 from pipecat.frames.frames import BotStartedSpeakingFrame as _LvsBotStarted
 from pipecat.frames.frames import BotStoppedSpeakingFrame as _LvsBotStopped
-from pipecat.processors.frame_processor import FrameProcessor as _LvsStateProcessor
+from pipecat.processors.frame_processor import FrameProcessor as _LvsFrameProcessor
 
 
 def lvsSetState(name, on):
@@ -116,7 +111,7 @@ def lvsSetState(name, on):
         pass
 
 
-class LvsSpeakingState(_LvsStateProcessor):
+class LvsSpeakingState(_LvsFrameProcessor):
     """Sets the speaking flag while the output transport plays Claude's voice."""
 
     async def process_frame(self, frame, direction):
@@ -237,29 +232,20 @@ patches = [
      dedupeNew + "\n",
      dedupeNew + "\n"
      "                # linux-voice-setup patch: an empty flag tells the PostToolUse hook that speech is waiting.\n"
-     "                try:\n"
-     f"                    open(os.path.expanduser({flagPath}), \"a\").close()\n"
-     "                except OSError:\n"
-     "                    pass\n"),
+     "                lvsSetState(\"pending\", True)\n"),
     ("pending clear", agentPath,
      "        text = await self._user_speech_queue.get()\n",
      "        text = await self._user_speech_queue.get()\n"
      "        # linux-voice-setup patch: clear the speech-waiting flag once nothing is left to hear.\n"
      "        if self._user_speech_queue.empty():\n"
-     "            try:\n"
-     f"                os.remove(os.path.expanduser({flagPath}))\n"
-     "            except OSError:\n"
-     "                pass\n"),
+     "            lvsSetState(\"pending\", False)\n"),
     ("stop clear", agentPath,
      stopAnchor,
      "        # linux-voice-setup patch: privacy mode. Once the pipeline has drained, drop speech left unheard\n"
      "        # and clear the flag, so a late turn can neither nag the hook nor replay on the next listen().\n"
      "        while not self._user_speech_queue.empty():\n"
      "            self._user_speech_queue.get_nowait()\n"
-     "        try:\n"
-     f"            os.remove(os.path.expanduser({flagPath}))\n"
-     "        except OSError:\n"
-     "            pass\n"
+     "        lvsSetState(\"pending\", False)\n"
      + stopAnchor),
     ("mic mute class", agentPath, "\nclass PipecatMCPAgent:", micMuteClass + "\nclass PipecatMCPAgent:", micMuteHead),
     ("mic mute", agentPath,
@@ -380,6 +366,9 @@ for label, path, old, new, *marker in patches:
         texts[path] = text.replace(old, new, 1)
         changed.add(path)
         messages.append(f"patch-pipecat: {label} patch applied to {path.name}")
+    elif text.count(old) > 1:
+        sys.exit(f"patch-pipecat: the code for the {label} patch appears {text.count(old)} times in {path.name}; "
+                 "the patch is ambiguous, nothing was written, review manually")
     else:
         sys.exit(f"patch-pipecat: expected code for the {label} patch not found in {path.name}; "
                  "Pipecat version changed, nothing was written, review manually")

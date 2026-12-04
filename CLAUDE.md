@@ -37,9 +37,9 @@ voice-up && ~/.local/share/uv/tools/pipecat-ai-mcp-server/bin/python -I scripts/
 
 `smoke_test.py` is the verification for any change to `voice-up`, `voice-down`, `patch-pipecat.sh` or the pins. It drives the MCP tools and a WebRTC session against the running server, and checks the flag files, the interrupt flag, mic mute and `stop()`. Run it once with the default device and once with `CLAUDE_VOICE_STT_DEVICE=cpu voice-up`. It covers the browser transport only. Nothing automated covers local audio.
 
-`scripts/test_patch_pipecat.py` runs the patcher against pristine sources from the pinned wheels (`pipecat-ai-mcp-server==0.0.12`, `pipecat-ai==0.0.101`). It downloads them with `pip download`, or reads them from `PIPECAT_WHEEL_DIR`, and skips when neither works. A skip means the patcher was not tested.
+`scripts/test_patch_pipecat.py` runs the patcher against pristine sources from the pinned wheels (`pipecat-ai-mcp-server==0.0.12`, `pipecat-ai==0.0.101`). It downloads them with `pip download`, or reads them from `PIPECAT_WHEEL_DIR`, and skips when neither works. A skip means the patcher was not tested, so CI sets `CLAUDE_VOICE_REQUIRE_WHEELS=1`, which turns the skip into a failure.
 
-`pytest.ini` limits collection to `test_*.py`, because `smoke_test.py` needs a running server. CI is `.github/workflows/test.yml`. It runs on `ubuntu-latest` for pull requests and pushes to `master`, checks every script with `bash -n`, then runs `python -m pytest -q`. A new script needs a line in that workflow's `bash -n` list unless `scripts/*.sh` or `scripts/hooks/*.sh` already matches it.
+`pytest.ini` limits collection to `test_*.py`, because `smoke_test.py` needs a running server. CI is `.github/workflows/test.yml`. It runs on `ubuntu-latest` for pull requests and pushes to `master`, checks every bash script with `bash -n` and `shellcheck --severity=warning`, then runs `python -m pytest -q -rs`. The workflow finds bash scripts by their first line, so a new one needs no entry there. Actions are pinned to commit SHAs.
 
 To try `setup.sh` without touching the real install, run it with `HOME` set to a scratch directory and `UV_CACHE_DIR` and `UV_PYTHON_INSTALL_DIR` pointed at the real ones. Everything the scripts write lives under `HOME`.
 
@@ -67,7 +67,7 @@ PyAudio is optional. It has no Linux wheel, so `setup.sh` adds it only when a C 
 
 Local audio has no echo cancellation, so it needs headphones, and the server ignores the mic while Claude speaks. Browser mode allows talking over Claude.
 
-Local audio captures the room mic until the server stops. Each local `claude-voice` session registers its PID in `~/.cache/claude-voice/sessions/`, and an EXIT trap stops the server when the last one exits. That is why `claude-voice` runs `claude` as a child in local mode and `exec`s it in browser mode. An unreadable transport file counts as local, so the mic still gets stopped.
+Local audio captures the room mic until the server stops. Each local `claude-voice` session registers its PID in `~/.cache/claude-voice/sessions/`, and an EXIT trap stops the server when the last one exits. An entry counts only while its PID is a running `claude-voice`, so a reused PID cannot keep the mic open, and the trap leaves the server alone if another session has switched it to browser audio. That is why `claude-voice` runs `claude` as a child in local mode and `exec`s it in browser mode. An unreadable transport file counts as local, so the mic still gets stopped.
 
 ### Pipecat server lifecycle
 
@@ -88,7 +88,7 @@ State lives outside the repo.
 - `~/.local/share/claude-voice/models/` holds the Kokoro files.
 - `~/.local/share/uv/tools/pipecat-ai-mcp-server/` is the server's uv tool dir.
 
-The patched server, the hook, the status line, `voice-mute` and the tray icon talk through empty flag files in `~/.cache/claude-voice/`. None of them holds speech content.
+The patched server, the hook, the status line, `voice-mute` and the tray icon talk through flag files in `~/.cache/claude-voice/`. They are empty, except `voice-session`, which holds a session ID. None of them holds speech content.
 
 | File | Written by | Meaning |
 |---|---|---|
@@ -103,7 +103,7 @@ The patched server, the hook, the status line, `voice-mute` and the tray icon ta
 
 `scripts/hooks/voice-pending.sh` runs after every tool call. When `pending` exists it returns `additionalContext` telling Claude to call `listen()` now. Speech reaches Claude after its next tool call, and a single long tool call still runs to the end.
 
-The flag is shared by every session on the server, so the hook stays silent for subagents (`agent_id` set), for sessions other than the one in `voice-session`, and right after `listen()` itself. `claude-voice` and `voice-up` delete a leftover `pending` at start so a new session never calls `listen()` before `start()`.
+The flag is shared by every session on the server, so the hook stays silent for subagents (`agent_id` set), for sessions other than the one in `voice-session`, and right after `listen()` itself. `voice-up` deletes a leftover `pending` when it starts a server, and the patched `start()` clears it too. `claude-voice` does not touch it when it joins a running server, because the flag may belong to another session.
 
 Privacy mode is prompt-driven (`configs/prompts/pipecat.md`): Claude calls `stop()` and waits for a typed "resume". The stop patch drops unheard speech and clears `pending`, so nothing replays afterwards. The server enforces the mic-off part: after `stop()`, the patched `listen()` and `speak()` return without restarting the pipeline, and only a new `start()` turns voice back on.
 
@@ -141,7 +141,7 @@ The patcher checks every target before writing any file, so a version change nev
 
 ### Privacy invariants
 
-`diagnose.sh` enforces these, and changes must preserve them: both ports bind to loopback only, there are no outbound connections (STUN patch, `HF_HUB_OFFLINE=1`, and the `onnxruntime<1.29` pin carried over from macOS), and no audio or transcripts persist by default. Server output goes to `/dev/null` unless `CLAUDE_VOICE_DEBUG=1`. Flag files stay empty, queued speech stays in server memory, and `~/.cache/claude-voice` is mode 700. In local mode the mic must stop when the last session exits.
+`diagnose.sh` enforces these, and changes must preserve them: both ports bind to loopback only, there are no outbound connections (STUN patch, `HF_HUB_OFFLINE=1`, and the `onnxruntime<1.29` pin carried over from macOS), and no audio or transcripts persist by default. Server output goes to `/dev/null` unless `CLAUDE_VOICE_DEBUG=1`. Flag files stay empty (`voice-session` holds only a session ID), queued speech stays in server memory, and `~/.cache/claude-voice` is mode 700. In local mode the mic must stop when the last session exits.
 
 ### TTS Stop hook (fallback path)
 

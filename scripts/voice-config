@@ -13,7 +13,6 @@ set -euo pipefail
 scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=scripts/voice-common.sh
 source "$scriptDir/voice-common.sh"
-[[ -x "$toolPython" ]] || { echo "voice-config: pipecat-ai-mcp-server not installed; run scripts/setup.sh" >&2; exit 1; }
 voicesFile="$modelsDir/voices-v1.0.bin"
 
 case "${1:-show}" in
@@ -22,6 +21,12 @@ case "${1:-show}" in
   -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "voice-config: unknown command: $1 (try --help)" >&2; exit 2 ;;
 esac
+[[ -x "$toolPython" ]] || { echo "voice-config: pipecat-ai-mcp-server not installed; run scripts/setup.sh" >&2; exit 1; }
+# The server runs offline, so a speech model must already be downloaded before it can be set.
+if [[ "${1:-}" == "set" && "${2:-}" == "sttModel" && $# -eq 3 && "$3" != "auto" ]] && ! sttModelCached "$3"; then
+  echo "voice-config: Whisper model '$3' is not downloaded; the server runs offline and cannot fetch it" >&2
+  exit 1
+fi
 
 # -I keeps the interpreter from importing anything from the current directory.
 HF_HUB_OFFLINE=1 exec "$toolPython" -I - "$voiceConfigFile" "$voicesFile" "$sttModelCuda" "$sttModelCpu" "$@" <<'PY'
@@ -55,15 +60,6 @@ def loadConfig():
         return data
     except Exception as e:
         fail(f"{configFile} is unreadable ({e}); fix it or run: voice-config reset")
-
-def whisperCached(model):
-    """True when faster-whisper can load the model without the network (HF_HUB_OFFLINE is set)."""
-    try:
-        from faster_whisper.utils import download_model
-        download_model(model, local_files_only=True)
-        return True
-    except Exception:
-        return False
 
 def noiseSuppressionAvailable():
     try:
@@ -103,9 +99,7 @@ elif command == "set":
         if not 0.5 <= value <= 2.0:
             fail("speed must be 0.5 to 2.0")
     elif key == "sttModel":
-        if raw != "auto" and not whisperCached(raw):
-            fail(f"Whisper model {raw!r} is not downloaded; the server runs offline and cannot fetch it")
-        value = raw
+        value = raw  # the shell part of this script already checked that the model is downloaded
         applies = "Applies the next time the voice server starts: voice-down, then claude-voice."
     elif key == "noiseSuppression":
         if raw.lower() not in ("true", "false"):

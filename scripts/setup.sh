@@ -65,7 +65,17 @@ mkdir -p "$binDir" "$modelsDir"
 wantCuda=0
 if [[ "${CLAUDE_VOICE_STT_DEVICE:-auto}" != "cpu" ]] && hasNvidiaGpu; then wantCuda=1; fi
 wantLocalAudio=0
-if [[ "${CLAUDE_VOICE_LOCAL_AUDIO:-1}" != "0" ]] && hasPortAudioHeaders; then wantLocalAudio=1; fi
+# A PyAudio build that failed is not retried on every run: each try costs a second full install.
+# CLAUDE_VOICE_LOCAL_AUDIO=1 asks for one more try.
+localAudioFailed="$(dirname "$modelsDir")/pyaudio-build-failed"
+[[ "${CLAUDE_VOICE_LOCAL_AUDIO:-}" == "1" ]] && rm -f "$localAudioFailed"
+if [[ "${CLAUDE_VOICE_LOCAL_AUDIO:-1}" != "0" ]] && hasPortAudioHeaders; then
+  if [[ -e "$localAudioFailed" ]]; then
+    echo "    PyAudio did not build on an earlier run; skipping local audio (CLAUDE_VOICE_LOCAL_AUDIO=1 retries)"
+  else
+    wantLocalAudio=1
+  fi
+fi
 
 installedVersion() {
   [[ -x "$toolPython" ]] || return 1
@@ -95,9 +105,12 @@ if [[ $needsInstall == 1 ]]; then
     localArgs=()
     for pin in "${localAudioPins[@]}"; do localArgs+=(--with "$pin"); done
     if ! installTool "${withArgs[@]}" "${localArgs[@]}"; then
-      echo "    PyAudio did not build; installing without local audio (CLAUDE_VOICE_LOCAL_AUDIO=0 skips the attempt)"
+      echo "    the install with PyAudio failed; trying again without local audio"
       wantLocalAudio=0
       installTool "${withArgs[@]}"
+      # Only now is PyAudio known to be the cause: the same install worked without it.
+      : >"$localAudioFailed"
+      echo "    PyAudio did not build; local audio is skipped until CLAUDE_VOICE_LOCAL_AUDIO=1 asks for a retry"
     fi
   else
     installTool "${withArgs[@]}"
@@ -142,20 +155,17 @@ done
 say "faster-whisper models"
 # The default models are always fetched, so speech recognition still works when the GPU is unavailable
 # or the model named in the voice settings is missing.
-fetchModel() {
-  "$toolPython" -c "import sys; from faster_whisper.utils import download_model; download_model(sys.argv[1])" "$1" >/dev/null 2>&1
-}
 whisperModels=("$(sttDefaultModel cpu)")
 [[ $wantCuda == 1 ]] && whisperModels+=("$(sttDefaultModel cuda)")
 [[ -z "${CLAUDE_VOICE_STT_MODEL:-}" ]] || whisperModels+=("$CLAUDE_VOICE_STT_MODEL")
 for model in "${whisperModels[@]}"; do
-  fetchModel "$model" || die "could not download $model"
+  sttModelFetch "$model" || die "could not download $model"
   echo "    $model ok"
 done
 # A model from the voice settings is optional: voice-up falls back to the default when it is missing.
 configModel="$(sttConfigModel)"
 if [[ -n "$configModel" && " ${whisperModels[*]} " != *" $configModel "* ]]; then
-  if fetchModel "$configModel"; then
+  if sttModelFetch "$configModel"; then
     echo "    $configModel ok (voice settings)"
   else
     echo "    warning: could not download $configModel, the sttModel in the voice settings; voice-up will use the default"

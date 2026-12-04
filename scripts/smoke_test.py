@@ -25,6 +25,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 import httpx
 import numpy as np
@@ -40,8 +41,14 @@ audioUrl = "http://localhost:7860"
 modelsDir = Path(os.environ.get("CLAUDE_VOICE_MODELS", Path.home() / ".local/share/claude-voice/models"))
 stateDir = Path.home() / ".cache/claude-voice"
 # One phrase per check: the server drops a phrase it already heard in the last 15 s.
-listenPhrase = ("Please run the unit tests and tell me what failed.", ["unit", "tests", "failed"])
-interruptPhrase = ("Stop that and open the read me file instead.", ["stop", "open", "file"])
+class Phrase(NamedTuple):
+    """A sentence for the fake microphone and the words its transcript must contain."""
+    text: str
+    words: list[str]
+
+
+listenPhrase = Phrase("Please run the unit tests and tell me what failed.", ["unit", "tests", "failed"])
+interruptPhrase = Phrase("Stop that and open the read me file instead.", ["stop", "open", "file"])
 mutedPhrase = "This sentence is spoken while the microphone is muted."
 unheardPhrase = "Nobody listens to this sentence before voice stops."
 sampleRate = 48000
@@ -185,8 +192,8 @@ async def run() -> int:
     """Runs the checks in order and prints one PASS or FAIL line each."""
     failures = 0
     kokoro = Kokoro(str(modelsDir / "kokoro-v1.0.onnx"), str(modelsDir / "voices-v1.0.bin"))
-    listenAudio = synthesize(kokoro, listenPhrase[0])
-    interruptAudio = synthesize(kokoro, interruptPhrase[0])
+    listenAudio = synthesize(kokoro, listenPhrase.text)
+    interruptAudio = synthesize(kokoro, interruptPhrase.text)
     mutedAudio = synthesize(kokoro, mutedPhrase)
     unheardAudio = synthesize(kokoro, unheardPhrase)
     microphone = FakeMicrophone()
@@ -233,7 +240,7 @@ async def run() -> int:
             result = await asyncio.wait_for(listening, 60)
             elapsed = time.monotonic() - startedAt - microphone.seconds
             transcript = transcriptOf(result)
-            missing = missingWords(transcript, listenPhrase[1])
+            missing = missingWords(transcript, listenPhrase.words)
             if result.isError or missing:
                 failures += 1
                 print(f"FAIL listen(): heard {transcript!r}, missing {missing}")
@@ -248,7 +255,7 @@ async def run() -> int:
                                     "interrupt: speech during a task sets the pending flag")
             result = await asyncio.wait_for(session.call_tool("listen", {}), 30)
             transcript = transcriptOf(result)
-            missing = missingWords(transcript, interruptPhrase[1])
+            missing = missingWords(transcript, interruptPhrase.words)
             failures += check(not result.isError and not missing and await waitForFlag("pending", False, 5),
                                     f"interrupt: the next listen() returned {transcript.strip()!r} and cleared the flag")
 

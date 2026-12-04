@@ -1,24 +1,23 @@
 #!/usr/bin/env bash
 # voice-down: stop the Pipecat MCP server and its audio child process. Safe to run when nothing is running.
 set -uo pipefail
-stateDir="$HOME/.cache/claude-voice"
-# Only processes running from the Pipecat MCP tool's virtualenv: the server and its audio child.
-toolPattern='pipecat-ai-mcp-server/bin/python[0-9.]* (.*pipecat-mcp-server|-c from multiprocessing)'
-pids="$(pgrep -f "$toolPattern" || true)"
-# The PID file and the port holders count only if they belong to the tool. A stale PID file can name
-# an unrelated process, and another program on 9090 or 7860 is left alone.
+scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# shellcheck source=scripts/voice-common.sh
+source "$scriptDir/voice-common.sh"
+# Only this user's processes running from the Pipecat MCP tool's virtualenv: the server and its audio child.
+pids="$(pgrep -u "$(id -u)" -f "$toolProcessPattern" || true)"
+# The PID file and the port holders count only if they are the tool's processes. A stale PID file can
+# name an unrelated process, and another program on 9090 or 7860 is left alone.
 for pid in $(cat "$stateDir/pipecat.pid" 2>/dev/null) $(lsof -nP -t -iTCP:9090 -iTCP:7860 -sTCP:LISTEN 2>/dev/null); do
-  ps -o command= -p "$pid" 2>/dev/null | grep -q 'pipecat-ai-mcp-server/' && pids+=" $pid"
+  isVoiceServerPid "$pid" && pids+=" $pid"
 done
 pids="$(tr ' ' '\n' <<<"$pids" | sort -un | tr '\n' ' ')"
 stopped=0
 for pid in $pids; do
   kill "$pid" 2>/dev/null && stopped=1
 done
-# The mute flag and the session list stay: mute lasts until it is turned off.
-rm -f "$stateDir/pipecat.pid" "$stateDir/transport" "$stateDir/pending" "$stateDir/voice-session" \
-  "$stateDir/active" "$stateDir/listening" "$stateDir/speaking"
 # The audio child can ignore SIGTERM once its parent is gone; escalate after 3 s.
+alive=""
 for _ in 1 2 3 4 5 6; do
   alive=""
   for pid in $pids; do kill -0 "$pid" 2>/dev/null && alive+=" $pid"; done
@@ -29,6 +28,9 @@ if [[ -n "$alive" ]]; then
   echo "voice-down: forcing:$alive" >&2
   for pid in $alive; do kill -9 "$pid" 2>/dev/null; done
 fi
+# Remove the run files only now: a server that is still shutting down can write a flag again.
+# The mute flag and the session list stay: mute lasts until it is turned off.
+for name in "${voiceRunFiles[@]}"; do rm -f "$stateDir/$name"; done
 [[ $stopped == 1 ]] && echo "voice-down: stopped" || echo "voice-down: nothing was running"
-"$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/hooks/speak.sh" hush 2>/dev/null || true
+"$scriptDir/hooks/speak.sh" hush 2>/dev/null || true
 exit 0

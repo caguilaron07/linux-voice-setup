@@ -2,7 +2,7 @@
 
 The patcher runs against pristine copies of the pinned Pipecat sources, taken from the release wheels.
 Set PIPECAT_WHEEL_DIR to a folder holding both wheels to run offline; otherwise they are downloaded
-with pip, and the tests are skipped if that fails.
+with pip, and the tests are skipped if that fails, or fail when CLAUDE_VOICE_REQUIRE_WHEELS=1.
 """
 
 import os
@@ -52,6 +52,13 @@ firstReleasePatches = (
 )
 
 
+def unavailable(reason: str):
+    """Skip when the wheels cannot be had, or fail when CLAUDE_VOICE_REQUIRE_WHEELS=1 (CI) forbids a skip."""
+    if os.environ.get("CLAUDE_VOICE_REQUIRE_WHEELS") == "1":
+        pytest.fail(reason)
+    pytest.skip(reason)
+
+
 def patcherCode() -> str:
     """Return the Python program between the `<<'PY'` heredoc markers in patch-pipecat.sh."""
     text = scriptPath.read_text()
@@ -67,10 +74,10 @@ def pristineDir(tmp_path_factory) -> pathlib.Path:
     if not wheelDir:
         wheelDir = str(tmp_path_factory.mktemp("wheels"))
         try:
-            subprocess.run([sys.executable, "-m", "pip", "download", "--no-deps", "-q", "-d", wheelDir, *wheelPins],
-                           check=True, capture_output=True, timeout=300)
+            subprocess.run([sys.executable, "-m", "pip", "download", "--no-deps", "--only-binary=:all:", "-q",
+                            "-d", wheelDir, *wheelPins], check=True, capture_output=True, timeout=300)
         except (subprocess.SubprocessError, OSError) as e:
-            pytest.skip(f"pinned Pipecat wheels unavailable: {e}")
+            unavailable(f"pinned Pipecat wheels unavailable: {e}")
     outDir = tmp_path_factory.mktemp("pristine")
     wheels = list(pathlib.Path(wheelDir).glob("*.whl"))
     for member in sourceFiles.values():
@@ -81,7 +88,7 @@ def pristineDir(tmp_path_factory) -> pathlib.Path:
                     (outDir / member).write_bytes(z.read(member))
                     break
         else:
-            pytest.skip(f"{member} not found in {wheelDir}")
+            unavailable(f"{member} not found in {wheelDir}")
     return outDir
 
 
@@ -95,7 +102,7 @@ def workDir(pristineDir, tmp_path) -> pathlib.Path:
 
 def runPatcher(root: pathlib.Path) -> subprocess.CompletedProcess:
     """Run the embedded patcher on the files under root, as patch-pipecat.sh would."""
-    paths = [str(root / sourceFiles[k]) for k in ("run", "agent", "ipc", "kokoro")]
+    paths = [str(root / member) for member in sourceFiles.values()]
     return subprocess.run([sys.executable, "-c", patcherCode(), *paths], capture_output=True, text=True, timeout=60)
 
 
@@ -276,3 +283,16 @@ def test_server_defaults_match_voice_config(workDir, tmp_path):
     scope = {}
     exec(line, scope)
     assert {k: v for k, v in scope["defaults"].items() if k != "sttModel"} == serverDefaults
+
+
+def test_ambiguous_upstream_code_stops_without_writing(workDir):
+    kokoroFile = workDir / sourceFiles["kokoro"]
+    kokoro = kokoroFile.read_text()
+    line = "text, voice=self._voice_id, lang=self._lang_code, speed=1.0\n"
+    assert kokoro.count(line) == 1
+    kokoroFile.write_text(kokoro + "# " + line)
+    before = snapshot(workDir)
+    result = runPatcher(workDir)
+    assert result.returncode != 0
+    assert "appears 2 times" in result.stderr
+    assert snapshot(workDir) == before

@@ -2,6 +2,7 @@
 
 import json
 import pathlib
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -18,15 +19,14 @@ class VoicePendingHookTest(unittest.TestCase):
     def tearDown(self):
         self.home.cleanup()
 
+    def runRaw(self, text, path="/usr/bin:/bin"):
+        """Run the hook with text on stdin, exactly as given."""
+        return subprocess.run(["bash", str(hookPath)], input=text, capture_output=True, text=True,
+                              env={"HOME": self.home.name, "PATH": path})
+
     def runHook(self, **payload):
-        result = subprocess.run(
-            ["bash", str(hookPath)],
-            input=json.dumps(payload),
-            capture_output=True,
-            text=True,
-            env={"HOME": self.home.name, "PATH": "/usr/bin:/bin"},
-            check=True,
-        )
+        result = self.runRaw(json.dumps(payload))
+        self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 
     def setFlag(self):
@@ -68,11 +68,20 @@ class VoicePendingHookTest(unittest.TestCase):
 
     def test_survives_malformed_input(self):
         self.setFlag()
-        result = subprocess.run(
-            ["bash", str(hookPath)], input="not json", capture_output=True, text=True,
-            env={"HOME": self.home.name, "PATH": "/usr/bin:/bin"},
-        )
-        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.runRaw("not json").returncode, 0)
+
+    def test_does_not_start_jq_when_no_speech_waits(self):
+        # The common case on every tool call. A PATH with only bash and cat proves jq is never run.
+        binDir = pathlib.Path(self.home.name, "bin")
+        binDir.mkdir()
+        for tool in ("bash", "cat"):
+            (binDir / tool).symlink_to(shutil.which(tool))
+        result = self.runRaw(json.dumps({"tool_name": "Bash", "session_id": "s1"}), path=str(binDir))
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def test_a_field_that_is_not_text_does_not_break_the_others(self):
+        self.setFlag()
+        self.assertEqual(self.runHook(tool_name="Bash", session_id="s1", agent_id=7), "")
 
 
 if __name__ == "__main__":

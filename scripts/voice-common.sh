@@ -8,6 +8,46 @@ toolPython="$toolDir/bin/python"
 modelsDir="$HOME/.local/share/claude-voice/models"
 stateDir="$HOME/.cache/claude-voice"
 voiceConfigFile="$HOME/.config/claude-voice/voice.json"
+# Silence, in seconds, that ends a spoken turn when CLAUDE_VOICE_STOP_SECS is not set.
+defaultStopSecs="0.8"
+# Files in stateDir that describe one run of the server. voice-down removes them. The mute flag and the
+# session list are not in this list: they outlive the server.
+voiceRunFiles=(pipecat.pid transport pending voice-session active listening speaking)
+# Command line of the voice server and of its audio child, both run by the Pipecat tool's Python.
+toolProcessPattern='pipecat-ai-mcp-server/bin/python[0-9.]* (.*pipecat-mcp-server|-c from multiprocessing)'
+
+# ensureStateDir: create the state folder, private to the user. The debug log there can hold transcripts.
+ensureStateDir() {
+  mkdir -p "$stateDir" && chmod 700 "$stateDir"
+}
+
+# isVoiceServerPid: succeed when process $1 is the voice server or its audio child. A stale PID file can
+# name any process, so nothing is trusted or stopped on a PID alone.
+isVoiceServerPid() {
+  local parts=()
+  [[ "$1" =~ ^[0-9]+$ ]] || return 1
+  { mapfile -d '' parts <"/proc/$1/cmdline"; } 2>/dev/null || return 1
+  [[ "${parts[*]}" =~ $toolProcessPattern ]]
+}
+
+# otherLocalSessions: succeed when a claude-voice session other than process $1 is registered in
+# sessions/ and still running. Entries whose process is gone, or is no longer claude-voice, are removed.
+otherLocalSessions() {
+  local file pid part parts
+  for file in "$stateDir/sessions"/*; do
+    [[ -e "$file" ]] || continue
+    pid="${file##*/}"
+    [[ "$pid" == "$1" ]] && continue
+    parts=()
+    if [[ "$pid" =~ ^[0-9]+$ ]] && { mapfile -d '' parts <"/proc/$pid/cmdline"; } 2>/dev/null; then
+      for part in "${parts[@]}"; do
+        [[ "${part##*/}" == "claude-voice" ]] && return 0
+      done
+    fi
+    rm -f "$file"
+  done
+  return 1
+}
 # Default faster-whisper models, picked with scripts/bench/stt_bench.py (see results/stt/ and docs/notes.md).
 sttModelCuda="large-v3-turbo"
 sttModelCpu="small.en"
@@ -50,6 +90,11 @@ sttConfigModel() {
 # sttModelCached: succeed when faster-whisper can load the named model without the network.
 sttModelCached() {
   HF_HUB_OFFLINE=1 "$toolPython" -I -c "import sys; from faster_whisper.utils import download_model; download_model(sys.argv[1], local_files_only=True)" "$1" >/dev/null 2>&1
+}
+
+# sttModelFetch: download the named faster-whisper model unless it is already in the cache.
+sttModelFetch() {
+  "$toolPython" -I -c "import sys; from faster_whisper.utils import download_model; download_model(sys.argv[1])" "$1" >/dev/null 2>&1
 }
 
 # sttModelFor: print the faster-whisper model for a device. CLAUDE_VOICE_STT_MODEL comes first, then the

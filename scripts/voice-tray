@@ -14,12 +14,15 @@ Needs PySide6 or PyQt6 in the system python3. A second copy exits at once.
 
 import fcntl
 import os
+import re
 import signal
 import sys
 
 stateDir = os.path.expanduser("~/.cache/claude-voice")
 mutePath = os.path.join(stateDir, "muted")
 pollMs = 1000
+# The same command line test as isVoiceServerPid in scripts/voice-common.sh; keep the two in step.
+toolProcessPattern = re.compile(rb"pipecat-ai-mcp-server/bin/python[0-9.]* (.*pipecat-mcp-server|-c from multiprocessing)")
 
 # state -> (tooltip, icon theme names in order of preference, dimmed)
 stateLooks = {
@@ -55,7 +58,7 @@ def serverRunning() -> bool:
         with open(os.path.join(stateDir, "pipecat.pid")) as f:
             pid = int(f.read().strip())
         with open(f"/proc/{pid}/cmdline", "rb") as f:
-            return b"pipecat-ai-mcp-server/" in f.read()
+            return toolProcessPattern.search(f.read().replace(b"\0", b" ")) is not None
     except (OSError, ValueError):
         return False
 
@@ -68,8 +71,10 @@ def isMuted() -> bool:
     return os.path.exists(mutePath)
 
 
-def currentState() -> str:
-    return voiceState(serverRunning(), flag("active"), flag("speaking"), isMuted(), flag("listening"))
+def currentState(muted=None) -> str:
+    """The state to show. Pass muted when the caller has already read the mute flag."""
+    muted = isMuted() if muted is None else muted
+    return voiceState(serverRunning(), flag("active"), flag("speaking"), muted, flag("listening"))
 
 
 def setMuted(muted: bool) -> None:
@@ -188,7 +193,8 @@ def runTray() -> int:
     shown = {"state": None, "muted": None}
 
     def refresh():
-        state, muted = currentState(), isMuted()
+        muted = isMuted()
+        state = currentState(muted)
         if state != shown["state"]:
             shown["state"] = state
             title = stateLooks[state][0]

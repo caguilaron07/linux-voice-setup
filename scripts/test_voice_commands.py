@@ -4,7 +4,9 @@ import importlib.machinery
 import importlib.util
 import os
 import pathlib
+import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -21,6 +23,31 @@ def loadTray():
     return module
 
 
+toolPythonName = "/x/pipecat-ai-mcp-server/bin/python3"
+serverScript = "/x/pipecat-ai-mcp-server/bin/pipecat-mcp-server"
+sleepCode = "import time; time.sleep(60)"
+
+
+def fakeProcess(name, code=sleepCode, *args):
+    """Start a sleeping Python process whose command line reads `name -c code args`. The caller kills it."""
+    process = subprocess.Popen(["bash", "-c", 'name="$1"; shift; exec -a "$name" "$@"', "bash", name,
+                                sys.executable, "-c", code, *args])
+    for _ in range(100):
+        try:
+            if pathlib.Path(f"/proc/{process.pid}/cmdline").read_bytes().startswith(name.encode() + b"\0"):
+                return process
+        except OSError:
+            pass
+        time.sleep(0.02)
+    process.kill()
+    raise AssertionError("fake process did not start")
+
+
+def fakeServer():
+    """A process whose command line matches the voice server's."""
+    return fakeProcess(toolPythonName, sleepCode, serverScript)
+
+
 class VoiceCommandTest(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
@@ -33,32 +60,25 @@ class VoiceCommandTest(unittest.TestCase):
             self.server.wait()
         self.home.cleanup()
 
-    def run_(self, script, *args):
-        """Run a script with HOME pointed at the temp dir; stdout is a pipe, as under a keyboard shortcut."""
-        # A PATH without notify-send keeps the tests from popping up desktop notifications.
+    def toolDir(self):
+        """A PATH folder with only the tools the scripts need. No notify-send, so no desktop notifications."""
         binDir = pathlib.Path(self.home.name, "bin")
-        binDir.mkdir(exist_ok=True)
-        for tool in ("bash", "cat", "date", "grep", "mkdir", "chmod", "rm", "sed"):
-            link = binDir / tool
-            if not link.exists():
-                for folder in ("/usr/bin", "/bin"):
-                    if os.path.exists(f"{folder}/{tool}"):
-                        link.symlink_to(f"{folder}/{tool}")
-                        break
+        if not binDir.exists():
+            binDir.mkdir()
+            for tool in ("bash", "cat", "chmod", "dirname", "mkdir", "readlink", "rm", "sed"):
+                (binDir / tool).symlink_to(shutil.which(tool))
+        return binDir
+
+    def runScript(self, script, *args):
+        """Run a script with HOME pointed at the temp dir; stdout is a pipe, as under a keyboard shortcut."""
         return subprocess.run(["bash", str(scriptsDir / script), *args], input="{}", capture_output=True, text=True,
-                              env={"HOME": self.home.name, "PATH": str(binDir)})
+                              env={"HOME": self.home.name, "PATH": str(self.toolDir())})
 
     def startFakeServer(self):
         """A process whose command line looks like the voice server, with its PID in the PID file."""
-        self.server = subprocess.Popen(["bash", "-c", 'exec -a "/x/pipecat-ai-mcp-server/bin/python" sleep 60'])
+        self.server = fakeServer()
         self.stateDir.mkdir(parents=True, exist_ok=True)
         (self.stateDir / "pipecat.pid").write_text(f"{self.server.pid}\n")
-        # exec replaces bash at once, but give /proc a moment to show the new name.
-        for _ in range(50):
-            if b"pipecat-ai-mcp-server/" in pathlib.Path(f"/proc/{self.server.pid}/cmdline").read_bytes():
-                return
-            subprocess.run(["sleep", "0.02"])
-        self.fail("fake server did not start")
 
     def setFlags(self, *names):
         self.stateDir.mkdir(parents=True, exist_ok=True)
@@ -68,38 +88,38 @@ class VoiceCommandTest(unittest.TestCase):
 
 class VoiceMuteTest(VoiceCommandTest):
     def test_status_is_live_before_anything_is_muted(self):
-        self.assertEqual(self.run_("voice-mute", "status").stdout.strip(), "live")
+        self.assertEqual(self.runScript("voice-mute", "status").stdout.strip(), "live")
 
     def test_on_creates_an_empty_flag_in_a_private_directory(self):
-        result = self.run_("voice-mute", "on")
+        result = self.runScript("voice-mute", "on")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Mic muted", result.stdout)
         self.assertEqual((self.stateDir / "muted").stat().st_size, 0)
         self.assertEqual(self.stateDir.stat().st_mode & 0o777, 0o700)
 
     def test_off_removes_the_flag_and_is_safe_to_repeat(self):
-        self.run_("voice-mute", "on")
+        self.runScript("voice-mute", "on")
         for _ in range(2):
-            result = self.run_("voice-mute", "off")
+            result = self.runScript("voice-mute", "off")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Mic live", result.stdout)
         self.assertFalse((self.stateDir / "muted").exists())
 
     def test_toggle_is_the_default_and_flips_each_time(self):
-        self.assertIn("Mic muted", self.run_("voice-mute").stdout)
-        self.assertEqual(self.run_("voice-mute", "status").stdout.strip(), "muted")
-        self.assertIn("Mic live", self.run_("voice-mute", "toggle").stdout)
-        self.assertEqual(self.run_("voice-mute", "status").stdout.strip(), "live")
+        self.assertIn("Mic muted", self.runScript("voice-mute").stdout)
+        self.assertEqual(self.runScript("voice-mute", "status").stdout.strip(), "muted")
+        self.assertIn("Mic live", self.runScript("voice-mute", "toggle").stdout)
+        self.assertEqual(self.runScript("voice-mute", "status").stdout.strip(), "live")
 
     def test_unknown_command_is_rejected_without_changing_state(self):
-        result = self.run_("voice-mute", "louder")
+        result = self.runScript("voice-mute", "louder")
         self.assertEqual(result.returncode, 2)
         self.assertFalse((self.stateDir / "muted").exists())
 
 
 class VoiceStatusLineTest(VoiceCommandTest):
     def statusLine(self):
-        result = self.run_("voice-status-line")
+        result = self.runScript("voice-status-line")
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout
 
@@ -135,6 +155,94 @@ class VoiceStatusLineTest(VoiceCommandTest):
         self.startFakeServer()
         self.setFlags("active", "listening", "muted", "speaking")
         self.assertIn("Claude is speaking", self.statusLine())
+
+
+class VoiceMuteFailureTest(VoiceCommandTest):
+    def test_a_failed_mute_says_the_mic_is_not_muted(self):
+        # The state folder cannot be created under a file.
+        pathlib.Path(self.home.name, ".cache").write_text("in the way")
+        result = self.runScript("voice-mute", "on")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("NOT muted", result.stderr)
+        self.assertNotIn("Mic muted", result.stdout)
+
+
+class VoiceConfigTest(VoiceCommandTest):
+    def test_help_works_before_the_voice_server_is_installed(self):
+        result = self.runScript("voice-config", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("voice-config set KEY VALUE", result.stdout)
+
+    def test_reset_works_before_the_voice_server_is_installed(self):
+        configFile = pathlib.Path(self.home.name, ".config/claude-voice/voice.json")
+        configFile.parent.mkdir(parents=True)
+        configFile.write_text("{}")
+        self.assertEqual(self.runScript("voice-config", "reset").returncode, 0)
+        self.assertFalse(configFile.exists())
+
+    def test_other_commands_say_the_server_is_not_installed(self):
+        result = self.runScript("voice-config", "show")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not installed", result.stderr)
+
+
+class ProcessHelperTest(unittest.TestCase):
+    """isVoiceServerPid and otherLocalSessions in voice-common.sh."""
+
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.processes = []
+        self.sessionsDir = pathlib.Path(self.home.name, ".cache/claude-voice/sessions")
+        self.sessionsDir.mkdir(parents=True)
+
+    def tearDown(self):
+        for process in self.processes:
+            process.kill()
+            process.wait()
+        self.home.cleanup()
+
+    def start(self, name, code=sleepCode, *args):
+        self.processes.append(fakeProcess(name, code, *args))
+        return self.processes[-1].pid
+
+    def helper(self, call):
+        result = subprocess.run(["bash", "-c", f'source "$1"; {call}', "bash", str(scriptsDir / "voice-common.sh")],
+                                capture_output=True, text=True, env={"HOME": self.home.name, "PATH": "/usr/bin:/bin"})
+        return result.returncode == 0
+
+    def test_the_server_and_its_audio_child_are_voice_server_processes(self):
+        self.assertTrue(self.helper(f"isVoiceServerPid {self.start(toolPythonName, sleepCode, serverScript)}"))
+        child = self.start("/x/pipecat-ai-mcp-server/bin/python", "from multiprocessing import process; " + sleepCode)
+        self.assertTrue(self.helper(f"isVoiceServerPid {child}"))
+
+    def test_other_programs_from_the_tool_folder_are_not_the_voice_server(self):
+        # A stale PID file can come to name these: the tool's Python running another script, and an editor.
+        self.assertFalse(self.helper(f"isVoiceServerPid {self.start(toolPythonName, sleepCode, 'scripts/smoke_test.py')}"))
+        self.assertFalse(self.helper(f"isVoiceServerPid {self.start('vim', sleepCode, '/x/pipecat-ai-mcp-server/lib/agent.py')}"))
+
+    def test_a_missing_or_malformed_pid_is_not_the_voice_server(self):
+        self.assertFalse(self.helper("isVoiceServerPid 4194399"))
+        self.assertFalse(self.helper('isVoiceServerPid ""'))
+        self.assertFalse(self.helper('isVoiceServerPid "12; rm -rf x"'))
+
+    def test_a_running_claude_voice_session_counts_and_stays_registered(self):
+        other = self.start("bash", sleepCode, "/home/u/.local/bin/claude-voice")
+        (self.sessionsDir / str(other)).touch()
+        self.assertTrue(self.helper("otherLocalSessions 1"))
+        self.assertTrue((self.sessionsDir / str(other)).exists())
+
+    def test_the_callers_own_entry_does_not_count(self):
+        own = self.start("bash", sleepCode, "/home/u/.local/bin/claude-voice")
+        (self.sessionsDir / str(own)).touch()
+        self.assertFalse(self.helper(f"otherLocalSessions {own}"))
+
+    def test_stale_entries_are_removed_and_do_not_count(self):
+        # A dead PID, a PID reused by an unrelated program in a folder named claude-voice, and a junk name.
+        reused = self.start("vim", sleepCode, "/home/u/github/claude-voice/README.md")
+        for name in ("4194399", str(reused), "not-a-pid"):
+            (self.sessionsDir / name).touch()
+        self.assertFalse(self.helper("otherLocalSessions 1"))
+        self.assertEqual(list(self.sessionsDir.iterdir()), [])
 
 
 class VoiceUpRestartTest(unittest.TestCase):

@@ -19,9 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      # Actions are pinned to a commit: a tag can be moved.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
@@ -30,13 +33,19 @@ jobs:
 
       - name: Check shell script syntax
         run: |
-          for f in scripts/*.sh scripts/hooks/*.sh scripts/claude-voice scripts/voice-config \
-                   scripts/voice-down scripts/voice-mute scripts/voice-status-line scripts/voice-up; do
+          # Every bash script, found by its first line, so a new one is never left out.
+          grep -rlE '^#!.*\bbash' scripts | while read -r f; do
             bash -n "$f" || { echo "::error file=$f::bash syntax error"; exit 1; }
           done
+
+      - name: Lint shell scripts
+        run: grep -rlE '^#!.*\bbash' scripts | xargs shellcheck --severity=warning
 
       - name: Check Python script syntax
         run: python -m py_compile scripts/voice-tray scripts/smoke_test.py
 
       - name: Run tests
-        run: python -m pytest -q
+        # A skipped patcher test means the patcher was not tested, so a skip fails the job.
+        env:
+          CLAUDE_VOICE_REQUIRE_WHEELS: "1"
+        run: python -m pytest -q -rs

@@ -38,7 +38,10 @@ fi
 
 run "$repoDir/scripts/voice-down"
 # The tray icon, if it runs from this repo.
-run pkill -u "$(id -u)" -f "$repoDir/scripts/voice-tray\$" || true
+# pgrep takes a pattern, so the repo path is compared as plain text against each candidate.
+for pid in $(pgrep -u "$(id -u)" -f 'voice-tray$' || true); do
+  if [[ "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)" == *"$repoDir/scripts/voice-tray "* ]]; then run kill "$pid"; fi
+done
 
 hfCli="$HOME/.local/share/uv/tools/pipecat-ai-mcp-server/bin/hf"
 if [[ -x "$hfCli" ]]; then

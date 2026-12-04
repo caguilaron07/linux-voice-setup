@@ -14,16 +14,15 @@ scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=scripts/voice-common.sh
 source "$scriptDir/voice-common.sh"
 # Private: the debug log can hold transcripts.
-mkdir -p "$stateDir"
-chmod 700 "$stateDir"
+ensureStateDir
 transport="${CLAUDE_VOICE_TRANSPORT:-browser}"
 case "$transport" in
   browser|local) ;;
   *) echo "voice-up: invalid CLAUDE_VOICE_TRANSPORT: $transport (use browser or local)" >&2; exit 2 ;;
 esac
-stopSecs="${CLAUDE_VOICE_STOP_SECS:-0.8}"
+stopSecs="${CLAUDE_VOICE_STOP_SECS:-$defaultStopSecs}"
 if ! [[ "$stopSecs" =~ ^[0-9]+(\.[0-9]+)?$ ]] || ! awk -v s="$stopSecs" 'BEGIN { exit !(s >= 0.2 && s <= 3) }'; then
-  echo "voice-up: invalid CLAUDE_VOICE_STOP_SECS: $stopSecs (use seconds from 0.2 to 3, e.g. 0.8)" >&2
+  echo "voice-up: invalid CLAUDE_VOICE_STOP_SECS: $stopSecs (use seconds from 0.2 to 3, e.g. $defaultStopSecs)" >&2
   exit 2
 fi
 if [[ "$transport" == "local" ]] && ! localAudioReady; then
@@ -31,9 +30,8 @@ if [[ "$transport" == "local" ]] && ! localAudioReady; then
   exit 1
 fi
 # Tray icon (scripts/voice-tray): start it when setup.sh linked it and a desktop session is present.
-# CLAUDE_VOICE_TRAY=0 skips it. A second copy exits on its own.
-if [[ "${CLAUDE_VOICE_TRAY:-1}" != "0" && -e "$HOME/.local/bin/voice-tray" && -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] \
-  && ! pgrep -u "$(id -u)" -f 'voice-tray$' >/dev/null; then
+# CLAUDE_VOICE_TRAY=0 skips it. The tray holds a lock, so a second copy exits at once.
+if [[ "${CLAUDE_VOICE_TRAY:-1}" != "0" && -e "$HOME/.local/bin/voice-tray" && -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]]; then
   nohup "$scriptDir/voice-tray" >/dev/null 2>&1 &
 fi
 serverPid="$(lsof -nP -t -iTCP:9090 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
@@ -41,7 +39,7 @@ audioPid="$(lsof -nP -t -iTCP:7860 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
 # The audio page on 7860 must belong to the running server's child. A leftover child from an
 # earlier server keeps 7860 and makes every new start() fail, so restart cleanly in that case.
 if [[ -n "$audioPid" && "$(ps -o ppid= -p "$audioPid" 2>/dev/null | tr -d ' ')" != "${serverPid:-none}" ]]; then
-  if ps -o command= -p "$audioPid" | grep -q 'pipecat-ai-mcp-server/'; then
+  if isVoiceServerPid "$audioPid"; then
     echo "voice-up: stale audio process $audioPid holds localhost:7860; restarting the voice server" >&2
     "$scriptDir/voice-down" >/dev/null
     serverPid=""
@@ -65,10 +63,9 @@ if [[ -n "$serverPid" ]]; then
     else
       runTransport="local"
     fi
-    runStopSecs="${runStopSecs:-0.8}"
-    echo "$runTransport $runStopSecs" >"$stateDir/transport"
+    echo "$runTransport ${runStopSecs:-$defaultStopSecs}" >"$stateDir/transport"
   fi
-  runStopSecs="${runStopSecs:-0.8}"
+  runStopSecs="${runStopSecs:-$defaultStopSecs}"
   adoptRunningSettings "$runTransport" "$runStopSecs"
   needRestart=0
   if runningSettingsDiffer "$runTransport" "$runStopSecs"; then
@@ -90,6 +87,8 @@ command -v pipecat-mcp-server >/dev/null || { echo "voice-up: pipecat-mcp-server
 logTarget=/dev/null
 [[ "${CLAUDE_VOICE_DEBUG:-0}" == "1" ]] && logTarget="$stateDir/pipecat.log"
 rm -f "$stateDir/pending"
+# Drop session entries left by sessions that never ran their exit trap.
+otherLocalSessions 0 || true
 device="$(sttDevice)"
 libPath=""
 if [[ "$device" == "cuda" ]]; then

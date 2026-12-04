@@ -29,11 +29,17 @@ if [[ -x "$toolPython" ]]; then
   grep -q "linux-voice-setup patch: STT model, device" "$agentPy" && pass "STT settings patch applied" || fail "STT settings patch missing; run scripts/patch-pipecat.sh"
   ipcPy="$("$toolPython" -c 'import pipecat_mcp_server.agent_ipc as i; print(i.__file__)' 2>/dev/null | tail -1)"
   grep -q "linux-voice-setup patch: local audio (PyAudio)" "$ipcPy" && pass "local audio patch applied (agent_ipc)" || fail "local audio patch missing in agent_ipc; run scripts/patch-pipecat.sh"
-  for marker in "0.2 s of silence cut turns" "ignore the mic while Claude speaks" "speech-waiting flag" "drop speech left unheard" \
-                "no runner args means local audio" "an empty flag tells the PostToolUse hook" "mic mute" "voice config" "voice state" \
+  # One marker for each patch in agent.py, each the start of that patch's own comment.
+  for marker in "0.2 s of silence cut turns" "local audio has no echo cancellation" "clear the speech-waiting flag" \
+                "privacy mode. Once the pipeline" "no runner args means local audio" "an empty flag tells the PostToolUse hook" \
+                "mic mute. While" "mic mute (scripts/voice-mute)" "voice config. ~/.config" "voice state. Empty" \
+                "speaking flag for the status line" "listening flag for the status line" "no voice, so neither" \
+                "voice is on, for the status line" "voice and speed from the voice config" "noise suppression only when" \
                 "privacy latch" "listen latch" "speak latch" "start reset" "disconnect clear"; do
-    grep -q "linux-voice-setup patch: .*$marker" "$agentPy" && pass "patch applied: $marker" || fail "patch missing ($marker); run scripts/patch-pipecat.sh"
+    grep -qF "linux-voice-setup patch: $marker" "$agentPy" && pass "patch applied: $marker" || fail "patch missing ($marker); run scripts/patch-pipecat.sh"
   done
+  kokoroPy="$("$toolPython" -c 'import pipecat_mcp_server.processors.kokoro_tts as k; print(k.__file__)' 2>/dev/null | tail -1)"
+  grep -qF "# linux-voice-setup patch: speed" "$kokoroPy" && pass "speed patch applied (kokoro_tts)" || fail "speed patch missing in kokoro_tts; run scripts/patch-pipecat.sh"
   av="$(version av)"
   if "$toolPython" -I -c 'from pyrnnoise import RNNoise' >/dev/null 2>&1; then
     pass "RNNoise noise suppression available (av $av)"
@@ -41,12 +47,17 @@ if [[ -x "$toolPython" ]]; then
     fail "RNNoise does not import (av $av; needs av below 17); rerun scripts/setup.sh"
   fi
   if localAudioReady; then
-    pass "local audio available (PyAudio $(version pyaudio))"
+    pyaudioVersion="$(version pyaudio)"
+    [[ "$pyaudioVersion" == "0.2.14" ]] && pass "local audio available (PyAudio $pyaudioVersion)" || fail "PyAudio $pyaudioVersion is not the pinned 0.2.14; rerun scripts/setup.sh"
   else
     warn "local audio not installed (optional): $localAudioHelp"
   fi
   if [[ -f "$voiceConfigFile" ]]; then
-    pass "voice settings: $("$repoDir/scripts/voice-config" 2>&1 | awk '{printf "%s%s=%s", sep, $1, $2; sep=", "}')"
+    if settings="$("$repoDir/scripts/voice-config" 2>&1)"; then
+      pass "voice settings: $(awk '{printf "%s%s=%s", sep, $1, $2; sep=", "}' <<<"$settings")"
+    else
+      warn "voice settings unreadable, so the defaults apply: $settings"
+    fi
   else
     pass "voice settings: defaults (no ~/.config/claude-voice/voice.json)"
   fi

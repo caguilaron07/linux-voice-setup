@@ -10,7 +10,8 @@ set -euo pipefail
 scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 repoDir="$(dirname "$scriptDir")"
 promptDir="$repoDir/configs/prompts"
-stateDir="$HOME/.cache/claude-voice"
+# shellcheck source=scripts/voice-common.sh
+source "$scriptDir/voice-common.sh"
 profile="${CLAUDE_VOICE_PROFILE:-pipecat}"
 permissionMode="${CLAUDE_VOICE_PERMISSION_MODE:-bypassPermissions}"
 case "$permissionMode" in
@@ -33,15 +34,29 @@ if [[ -f "$promptDir/$profile.md" ]]; then
   prompt+=$'\n\n'"$(cat "$promptDir/$profile.md")"
 fi
 
+# stopIfLast: on exit of a local audio session, stop the server unless another local session still uses it.
+stopIfLast() {
+  local nowTransport=""
+  rm -f "$stateDir/sessions/$$"
+  otherLocalSessions "$$" && return 0
+  # Another session may have restarted the server for browser audio; that server is not ours to stop.
+  { read -r nowTransport _ <"$stateDir/transport"; } 2>/dev/null || true
+  [[ "${nowTransport:-local}" == "local" ]] || return 0
+  "$scriptDir/voice-down" >/dev/null
+}
+
 runningTransport=""
 if [[ "$profile" == "pipecat" ]]; then
   "$scriptDir/voice-up" >/dev/null || exit 1
   # voice-up always records the transport; if the file is unreadable, assume local so the mic gets stopped.
   read -r runningTransport _ 2>/dev/null < "$stateDir/transport" || true
   runningTransport="${runningTransport:-local}"
-  # Speech queued for an earlier session must not make this one call listen() before start().
-  rm -f "$stateDir/pending"
   if [[ "$runningTransport" == "local" ]]; then
+    # Local audio captures the room mic until the server stops. Several sessions can share one server,
+    # so each registers itself, at once, and the last one to exit, however it exits, stops the server.
+    mkdir -p "$stateDir/sessions"
+    touch "$stateDir/sessions/$$"
+    trap stopIfLast EXIT
     audioStep="tell them in the terminal that audio uses this computer's default mic and speakers, that headphones are needed because there is no echo cancellation, and that the first start loads models"
     echo "claude-voice: put on headphones, then say or type \"let's talk\". Audio uses the default mic and speakers; the mic stops when you quit Claude." >&2
   else
@@ -78,22 +93,6 @@ claudeArgs=(--permission-mode "$permissionMode" --append-system-prompt "$prompt"
 if [[ "$runningTransport" != "local" ]]; then
   exec claude "${claudeArgs[@]}"
 fi
-# Local audio captures the room mic until the server stops. Several sessions can share one server,
-# so each registers itself and the last one to exit, however it exits, stops the server.
-sessionsDir="$stateDir/sessions"
-mkdir -p "$sessionsDir"
-touch "$sessionsDir/$$"
-stopIfLast() {
-  rm -f "$sessionsDir/$$"
-  local f
-  for f in "$sessionsDir"/*; do
-    [[ -e "$f" ]] || continue
-    if kill -0 "${f##*/}" 2>/dev/null; then return 0; fi
-    rm -f "$f"
-  done
-  "$scriptDir/voice-down" >/dev/null
-}
-trap stopIfLast EXIT
 # Ctrl-C belongs to Claude; the shell only waits. TERM and HUP still end the session.
 trap ':' INT
 trap 'exit 143' TERM HUP
