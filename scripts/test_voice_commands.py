@@ -234,7 +234,7 @@ class VoiceConfigTtsDeviceTest(VoiceCommandTest):
     def test_cuda_is_rejected_without_the_gpu_runtime(self):
         result = self.runScript("voice-config", "set", "ttsDevice", "cuda")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("GPU speech runtime is not installed", result.stderr)
+        self.assertIn("GPU speech runtime, which is not installed", result.stderr)
         self.assertFalse(self.configFile.exists())
 
     def test_cuda_is_rejected_when_one_nvidia_library_is_missing(self):
@@ -242,7 +242,7 @@ class VoiceConfigTtsDeviceTest(VoiceCommandTest):
         installTtsRuntime(self.home.name, libs=("cublas", "cudnn", "cuda_runtime", "cufft"))
         result = self.runScript("voice-config", "set", "ttsDevice", "cuda")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("GPU speech runtime is not installed", result.stderr)
+        self.assertIn("GPU speech runtime, which is not installed", result.stderr)
 
     def test_cuda_is_saved_with_the_gpu_runtime(self):
         installTtsRuntime(self.home.name)
@@ -525,7 +525,7 @@ class VoiceUpTtsDeviceTest(unittest.TestCase):
     def test_forced_cuda_without_the_gpu_runtime_exits_1(self):
         result = self.voiceUp(CLAUDE_VOICE_TTS_DEVICE="cuda")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("GPU speech runtime is not installed", result.stderr)
+        self.assertIn("GPU speech runtime, which is not installed", result.stderr)
         self.assertFalse((self.homeDir / "started").exists())
 
     def test_cuda_from_the_voice_settings_without_the_gpu_runtime_warns_and_uses_the_cpu(self):
@@ -558,7 +558,7 @@ class VoiceUpTtsDeviceTest(unittest.TestCase):
         self.startRunningServer("cpu")
         result = self.voiceUp(CLAUDE_VOICE_TTS_DEVICE="cuda")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("GPU speech runtime is not installed", result.stderr)
+        self.assertIn("GPU speech runtime, which is not installed", result.stderr)
         self.assertFalse((self.homeDir / "voice-down-called").exists())
 
     def test_the_same_forced_device_reuses_the_running_server(self):
@@ -567,6 +567,20 @@ class VoiceUpTtsDeviceTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("already running", result.stdout)
         self.assertIn("speech synthesis on cuda", result.stdout)
+        self.assertFalse((self.homeDir / "voice-down-called").exists())
+
+    def test_a_running_server_that_fell_back_reports_the_cpu(self):
+        self.startRunningServer("cuda")
+        (self.homeDir / ".cache/claude-voice/tts-cpu-fallback").touch()
+        result = self.voiceUp()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("speech synthesis on cpu (fell back from cuda)", result.stdout)
+
+    def test_forced_cuda_without_the_runtime_keeps_the_server_on_a_restart_for_another_setting(self):
+        self.startRunningServer("cpu")
+        result = self.voiceUp(CLAUDE_VOICE_TTS_DEVICE="cuda", CLAUDE_VOICE_STOP_SECS="1.5")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("GPU speech runtime, which is not installed", result.stderr)
         self.assertFalse((self.homeDir / "voice-down-called").exists())
 
     def test_the_voice_setting_does_not_restart_a_running_server(self):
@@ -630,6 +644,41 @@ class DiagnoseTtsDeviceTest(unittest.TestCase):
         _, lines = self.ttsSection("cuda", "--network")
         self.assertTrue(any(line.startswith("SKIP  CUDA provider network check") for line in lines), lines)
         self.assertFalse(any("CUDA provider)" in line for line in lines), lines)
+
+
+class DiagnoseNetworkTest(unittest.TestCase):
+    """diagnose.sh --network with no voice server running."""
+
+    def setUp(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.binDir = pathlib.Path(self.home.name, "bin")
+        self.binDir.mkdir()
+        writeExecutable(self.binDir / "nvidia-smi", "#!/bin/sh\nexit 9\n")
+        writeExecutable(self.binDir / "lsof", "#!/bin/sh\nexit 1\n")
+
+    def tearDown(self):
+        self.home.cleanup()
+
+    def networkLines(self):
+        result = subprocess.run(["bash", str(scriptsDir / "diagnose.sh"), "--network"], capture_output=True, text=True,
+                                env={"HOME": self.home.name, "PATH": f"{self.binDir}:/usr/bin:/bin"})
+        lines = result.stdout.splitlines()
+        section = lines[lines.index("== Network") + 1:]
+        return [line for line in section if line.startswith(("PASS", "WARN", "FAIL", "SKIP"))]
+
+    def test_a_check_that_cannot_run_is_not_reported_as_a_connection(self):
+        lines = self.networkLines()
+        self.assertTrue(any(line.startswith("FAIL  network check did not run") for line in lines), lines)
+        self.assertFalse(any("outbound connection" in line for line in lines), lines)
+
+    def test_the_skipped_cuda_check_is_reported_when_the_gpu_runtime_is_installed(self):
+        installTtsRuntime(self.home.name)
+        lines = self.networkLines()
+        self.assertTrue(any(line.startswith("SKIP  CUDA provider network check: speech synthesis resolves to the CPU")
+                            for line in lines), lines)
+
+    def test_no_cuda_line_without_the_gpu_runtime(self):
+        self.assertFalse(any("CUDA provider" in line for line in self.networkLines()))
 
 
 class VoiceTrayStateTest(unittest.TestCase):

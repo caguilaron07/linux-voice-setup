@@ -157,6 +157,15 @@ ttsGpuRuntime() {
   return 1
 }
 
+# requireTtsGpuRuntime: fail, after saying why with the calling script's name $1 as the prefix, when the speech
+# synthesis device $2 is cuda and the GPU speech runtime is not installed. Succeeds for any other device.
+requireTtsGpuRuntime() {
+  if [[ "$2" == "cuda" ]] && ! ttsGpuRuntime; then
+    echo "$1: speech synthesis on cuda needs the GPU speech runtime, which is not installed; run scripts/setup.sh" >&2
+    return 1
+  fi
+}
+
 # ttsVramFree: print the free video memory of GPU 0 in MiB. Prints nothing when nvidia-smi cannot tell.
 ttsVramFree() {
   local free

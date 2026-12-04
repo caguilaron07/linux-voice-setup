@@ -32,17 +32,19 @@ pins=(
 cudaPins=(
   "nvidia-cublas-cu12"
   "nvidia-cudnn-cu12>=9,<10"
-  # The ONNX Runtime CUDA provider also needs these. Its extras pull them in; listing them keeps the CUDA set here.
-  "nvidia-cuda-runtime-cu12"
-  "nvidia-curand-cu12"
-  "nvidia-cufft-cu12"
 )
 # CPU ONNX Runtime, used when speech synthesis stays on the CPU.
 ortCpuPin="onnxruntime<1.29"  # 1.29+ sent telemetry on macOS; kept so Linux runs the version diagnose.sh --network checked
 # Kokoro on the GPU. 1.26.0 is the last PyPI build for CUDA 12 and cuDNN 9, which ctranslate2 also loads.
 # 1.27+ are CUDA 13; their cuDNN wheel overwrites nvidia/cudnn/lib and breaks both. Below the 1.29 telemetry pin.
 ortGpuVersion="1.26.0"
-ttsGpuPins=("onnxruntime-gpu[cuda,cudnn]==$ortGpuVersion")
+# The CUDA provider also loads these. The extras pull them in; pinning them keeps the CUDA 12.9 set that was tested.
+ttsGpuPins=(
+  "onnxruntime-gpu[cuda,cudnn]==$ortGpuVersion"
+  "nvidia-cuda-runtime-cu12==12.9.79"
+  "nvidia-curand-cu12==10.3.10.19"
+  "nvidia-cufft-cu12==11.4.1.4"
+)
 # Local audio transport. PyAudio has no Linux wheel, so it builds from source against PortAudio.
 localAudioPins=(
   "pyaudio==0.2.14"
@@ -54,6 +56,9 @@ kokoroFiles=(
 
 say() { printf '==> %s\n' "$*"; }
 die() { printf 'setup: %s\n' "$*" >&2; exit 1; }
+# Temporary file for the GPU install, removed on any exit. The only EXIT trap in this script.
+ortExcludes=""
+trap '[[ -z "$ortExcludes" ]] || rm -f "$ortExcludes"' EXIT
 
 # hasPortAudioHeaders: succeed when a C compiler can find portaudio.h, which the PyAudio build needs.
 hasPortAudioHeaders() {
@@ -127,7 +132,6 @@ if [[ $needsInstall == 1 ]]; then
     # uv stores the excluded names in the tool receipt, not this file's path, so the file can go afterwards.
     # The receipt entry also keeps a later uv tool upgrade from bringing the CPU package back.
     ortExcludes="$(mktemp)"
-    trap 'rm -f "$ortExcludes"' EXIT
     printf 'onnxruntime\n' >"$ortExcludes"
     withArgs+=(--excludes "$ortExcludes")
     for pin in "${ttsGpuPins[@]}"; do withArgs+=(--with "$pin"); done

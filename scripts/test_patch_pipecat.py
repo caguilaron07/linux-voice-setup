@@ -5,6 +5,7 @@ Set PIPECAT_WHEEL_DIR to a folder holding both wheels to run offline; otherwise 
 with pip, and the tests are skipped if that fails, or fail when CLAUDE_VOICE_REQUIRE_WHEELS=1.
 """
 
+import concurrent.futures
 import os
 import pathlib
 import shutil
@@ -464,6 +465,17 @@ def test_tts_run_fallback_reraises_when_the_cpu_fails_too(loadTts, tmp_path):
     assert len(rt.sessions) == 2
 
 
+def test_tts_run_fallback_from_many_threads_builds_one_cpu_session(loadTts):
+    rt = fakeOnnxruntime()
+    scope = loadTts(rt)
+    session = scope["LvsTtsSession"]("/m.onnx", "cuda")
+    rt.cudaRunFails = True
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda _: session.run(None, {}), range(16)))
+    assert results == [["cpu"]] * 16
+    assert len(rt.sessions) == 2
+
+
 def test_tts_cpu_run_error_is_not_retried(loadTts):
     rt = fakeOnnxruntime()
     scope = loadTts(rt)
@@ -506,10 +518,10 @@ def test_tts_threads_sysfs(loadTts, monkeypatch, tmp_path):
     assert not scope["logger"].warnings
     monkeypatch.setenv("CLAUDE_VOICE_TTS_THREADS", "4")
     assert threads(str(plain)) == 4
-    for bad in ("0", "x", "-2"):
+    for bad in ("0", "x", "-2", "\u00b2", "\u0663"):
         monkeypatch.setenv("CLAUDE_VOICE_TTS_THREADS", bad)
         assert threads(str(plain)) == 8
-    assert len(scope["logger"].warnings) == 3
+    assert len(scope["logger"].warnings) == 5
 
 
 def test_tts_warmup_failure_swallowed(loadTts, monkeypatch):

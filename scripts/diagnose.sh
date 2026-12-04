@@ -197,13 +197,27 @@ pngs="$(find "${TMPDIR:-/tmp}" -maxdepth 1 -user "$(id -un)" -name 'tmp*.png' -n
 
 if [[ "${1:-}" == "--network" ]]; then
   echo "== Network"
-  if "$toolPython" -I "$repoDir/scripts/check_ort_telemetry.py"; then :; else fail "outbound connection on model load"; fi
+  # check_ort_telemetry.py exits 1 for an outbound connection and 2 when it could not load the model.
+  ortNetworkCheck() {
+    local label="$1" rc=0
+    shift
+    "$@" || rc=$?
+    case "$rc" in
+      0) ;;
+      1) fail "outbound connection on model load$label" ;;
+      *) fail "network check did not run: Kokoro could not load$label (see the message above)" ;;
+    esac
+  }
+  ortNetworkCheck "" "$toolPython" -I "$repoDir/scripts/check_ort_telemetry.py"
   # The server loads the CUDA provider and its libraries too, so that path gets the same check. It would
   # open a second CUDA session next to a running server, so it waits until the server is down.
   if [[ -n "$runPid" && "$ttsDev" != "cpu" ]]; then
     skip "CUDA provider network check: the voice server is running; run voice-down, then rerun diagnose.sh --network"
   elif [[ "$ttsDev" == "cuda" ]]; then
-    if CUDA_DEVICE_ORDER=PCI_BUS_ID LD_LIBRARY_PATH="$(cudaLibPath)" "$toolPython" -I "$repoDir/scripts/check_ort_telemetry.py" --provider CUDAExecutionProvider; then :; else fail "outbound connection on model load (CUDA provider)"; fi
+    ortNetworkCheck " (CUDA provider)" env CUDA_DEVICE_ORDER=PCI_BUS_ID LD_LIBRARY_PATH="$(cudaLibPath)" \
+      "$toolPython" -I "$repoDir/scripts/check_ort_telemetry.py" --provider CUDAExecutionProvider
+  elif ttsGpuRuntime; then
+    skip "CUDA provider network check: speech synthesis resolves to the CPU, so the server does not load it"
   fi
 fi
 

@@ -178,6 +178,7 @@ ttsDeviceAnchor = "class KokoroTTSService(TTSService):\n"
 ttsDeviceCode = ttsDeviceHead + '''# Any other value means cpu. The session is built here with explicit providers, never TensorRT. On cuda, a
 # CUDA failure at load or during synthesis moves Kokoro to the CPU for the rest of the session and leaves an
 # empty ~/.cache/claude-voice/tts-cpu-fallback flag file. CLAUDE_VOICE_TTS_THREADS sets the CPU threads.
+import threading
 
 
 def lvsCpuList(text):
@@ -196,7 +197,8 @@ def lvsTtsThreads(sysfsRoot="/sys"):
     """ONNX Runtime CPU threads: CLAUDE_VOICE_TTS_THREADS, else one per physical performance core; 0 lets it choose."""
     value = os.environ.get("CLAUDE_VOICE_TTS_THREADS")
     if value is not None:
-        if value.strip().isdigit() and int(value) >= 1:
+        # isascii(): str.isdigit() also accepts digits such as "²" that int() rejects.
+        if value.strip().isascii() and value.strip().isdigit() and int(value) >= 1:
             return int(value)
         logger.warning(f"TTS device: CLAUDE_VOICE_TTS_THREADS must be a whole number of 1 or more, got {value!r}")
     try:
@@ -253,6 +255,7 @@ class LvsTtsSession:
     def __init__(self, modelPath, device):
         self._lvsModelPath = modelPath
         self._lvsCpuSession = None
+        self._lvsLock = threading.Lock()
         try:
             self._lvsSession, self.lvsDevice = lvsTtsSession(modelPath, device)
         except Exception as e:
@@ -278,19 +281,23 @@ class LvsTtsSession:
         except Exception as e:
             if self.lvsDevice != "cuda":
                 raise
-            cudaSession = self._lvsSession
-            try:
-                if self._lvsCpuSession is None:
-                    self._lvsCpuSession = lvsTtsSession(self._lvsModelPath, "cpu")[0]
-                self._lvsSession, self.lvsDevice = self._lvsCpuSession, "cpu"
-                result = self._lvsSession.run(outputNames, inputFeed, runOptions)
-            except Exception:
-                # The CPU failed too, so the error is not about the device: keep CUDA and fail as upstream does.
-                self._lvsSession, self.lvsDevice = cudaSession, "cuda"
-                raise
-            logger.warning(f"TTS device: CUDA failed during synthesis ({e}); Kokoro now runs on the CPU")
-            lvsTtsFlag(True)
-            return result
+            # One thread at a time builds and switches to the CPU session; the others then find it ready.
+            with self._lvsLock:
+                if self.lvsDevice != "cuda":
+                    return self._lvsSession.run(outputNames, inputFeed, runOptions)
+                cudaSession = self._lvsSession
+                try:
+                    if self._lvsCpuSession is None:
+                        self._lvsCpuSession = lvsTtsSession(self._lvsModelPath, "cpu")[0]
+                    self._lvsSession, self.lvsDevice = self._lvsCpuSession, "cpu"
+                    result = self._lvsSession.run(outputNames, inputFeed, runOptions)
+                except Exception:
+                    # The CPU failed too, so the error is not about the device: keep CUDA and fail as upstream does.
+                    self._lvsSession, self.lvsDevice = cudaSession, "cuda"
+                    raise
+                logger.warning(f"TTS device: CUDA failed during synthesis ({e}); Kokoro now runs on the CPU")
+                lvsTtsFlag(True)
+                return result
 
 
 def lvsKokoro(modelPath, voicesPath, voiceId):

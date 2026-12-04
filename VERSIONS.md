@@ -29,10 +29,10 @@ Tested on 2026-12-03 (America/Chicago). The ONNX Runtime GPU and extra NVIDIA ro
 | ctranslate2 | 4.9.1 | needs CUDA 12 cuBLAS and cuDNN 9 for the GPU |
 | nvidia-cublas-cu12 | 12.9.3.13 | GPU only (not pinned) |
 | nvidia-cudnn-cu12 | 9.28.1.4 | GPU only, `>=9,<10`: ctranslate2 4.x loads `libcudnn.so.9` |
-| nvidia-cuda-runtime-cu12 | 12.9.79 | GPU only (not pinned) |
-| nvidia-curand-cu12 | 10.3.10.19 | GPU only (not pinned) |
-| nvidia-cufft-cu12 | 11.4.1.4 | GPU only (not pinned) |
-| nvidia-nvjitlink-cu12 | 12.9.86 | GPU only, through cuFFT (not pinned) |
+| nvidia-cuda-runtime-cu12 | 12.9.79 | GPU speech synthesis only, `==12.9.79`: the CUDA 12.9 set tested with onnxruntime-gpu 1.26.0 |
+| nvidia-curand-cu12 | 10.3.10.19 | GPU speech synthesis only, `==10.3.10.19`: the CUDA 12.9 set tested with onnxruntime-gpu 1.26.0 |
+| nvidia-cufft-cu12 | 11.4.1.4 | GPU speech synthesis only, `==11.4.1.4`: the CUDA 12.9 set tested with onnxruntime-gpu 1.26.0 |
+| nvidia-nvjitlink-cu12 | 12.9.86 | GPU speech synthesis only, through cuFFT (not pinned) |
 | aiortc | 1.17.2 | |
 | av | 16.1.0 | `<17`: pyrnnoise imports `av.option`, which av 17 removed; without it RNNoise noise suppression cannot load |
 | pyaudio | 0.2.14 | optional, `==0.2.14`: local audio transport (`--local`); builds from source, so the tested version is pinned |

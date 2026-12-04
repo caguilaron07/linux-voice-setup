@@ -4,8 +4,8 @@
 # CLAUDE_VOICE_TRANSPORT=local uses the default mic and speakers instead of the browser (wear headphones).
 # CLAUDE_VOICE_STOP_SECS (default 0.8) is the silence, in seconds, that ends a spoken turn.
 # A running server is reused unless CLAUDE_VOICE_TRANSPORT, CLAUDE_VOICE_STOP_SECS or CLAUDE_VOICE_TTS_DEVICE
-# asks for something else, or setup.sh patched the server code after it started. A restart keeps the settings
-# that were not given.
+# asks for something else, or setup.sh patched the server code after it started. A restart keeps the transport
+# and pause that were not given. The speech synthesis device is chosen again, so auto mode sees the free memory.
 # Server output (which includes transcripts at DEBUG level) goes to /dev/null unless CLAUDE_VOICE_DEBUG=1,
 # in which case it goes to ~/.cache/claude-voice/pipecat.log. Delete that file after debugging.
 # Speech recognition runs on the NVIDIA GPU when setup.sh installed the CUDA libraries, otherwise on the CPU.
@@ -45,6 +45,7 @@ audioPid="$(lsof -nP -t -iTCP:7860 -sTCP:LISTEN 2>/dev/null | head -1 || true)"
 if [[ -n "$audioPid" && "$(ps -o ppid= -p "$audioPid" 2>/dev/null | tr -d ' ')" != "${serverPid:-none}" ]]; then
   if isVoiceServerPid "$audioPid"; then
     echo "voice-up: stale audio process $audioPid holds localhost:7860; restarting the voice server" >&2
+    requireTtsGpuRuntime voice-up "${CLAUDE_VOICE_TTS_DEVICE:-}" || exit 1
     "$scriptDir/voice-down" >/dev/null
     serverPid=""
   else
@@ -77,8 +78,6 @@ if [[ -n "$serverPid" ]]; then
   if runningSettingsDiffer "$runTransport" "$runStopSecs"; then
     needRestart=1
   elif ttsDeviceChangeAsked "$runTtsDev"; then
-    # Refuse before stopping a working server that could not be replaced.
-    [[ "$CLAUDE_VOICE_TTS_DEVICE" == "cuda" ]] && ! ttsGpuRuntime && { echo "voice-up: CLAUDE_VOICE_TTS_DEVICE=cuda but the GPU speech runtime is not installed; run scripts/setup.sh" >&2; exit 1; }
     echo "voice-up: the voice server runs speech synthesis on ${runTtsDev:-an unknown device}, not $CLAUDE_VOICE_TTS_DEVICE" >&2
     needRestart=1
   elif serverOlderThanCode "$serverPid"; then
@@ -86,11 +85,15 @@ if [[ -n "$serverPid" ]]; then
     needRestart=1
   fi
   if [[ $needRestart == 1 ]]; then
+    # Refuse before stopping a working server that could not be replaced.
+    requireTtsGpuRuntime voice-up "${CLAUDE_VOICE_TTS_DEVICE:-}" || exit 1
     echo "voice-up: restarting the voice server for $transport audio, ${stopSecs}s pause; this drops voice for every Claude session using it" >&2
     "$scriptDir/voice-down" >/dev/null
     serverPid=""
   else
-    echo "voice-up: already running on localhost:9090 ($runTransport audio, ${runStopSecs}s pause, speech synthesis on ${runTtsDev:-an unknown device})"
+    runTtsShown="${runTtsDev:-an unknown device}"
+    [[ "$runTtsDev" == "cuda" && -e "$stateDir/tts-cpu-fallback" ]] && runTtsShown="cpu (fell back from cuda)"
+    echo "voice-up: already running on localhost:9090 ($runTransport audio, ${runStopSecs}s pause, speech synthesis on $runTtsShown)"
     exit 0
   fi
 fi
@@ -115,8 +118,8 @@ if [[ -z "${CLAUDE_VOICE_STT_MODEL:-}" && "$model" != "$(sttDefaultModel "$devic
 fi
 # Any old server has stopped by now, so free video memory is measured without it.
 ttsDev="$(ttsDevice "$device")"
+requireTtsGpuRuntime voice-up "${CLAUDE_VOICE_TTS_DEVICE:-}" || exit 1
 if [[ "$ttsDev" == "cuda" ]] && ! ttsGpuRuntime; then
-  [[ "${CLAUDE_VOICE_TTS_DEVICE:-}" == "cuda" ]] && { echo "voice-up: CLAUDE_VOICE_TTS_DEVICE=cuda but the GPU speech runtime is not installed; run scripts/setup.sh" >&2; exit 1; }
   echo "voice-up: warning: ttsDevice cuda from the voice settings needs scripts/setup.sh; using the CPU" >&2
   ttsDev=cpu
 fi

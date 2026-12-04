@@ -30,7 +30,7 @@ Disk use is about 2.5 GB of models, plus about 4.2 GB for the server with the CU
 
 ## Speech recognition device
 
-`setup.sh` installs cuBLAS and cuDNN into the server's own environment when `nvidia-smi` sees a GPU. Nothing is installed system-wide. `voice-up` then picks the device at each start.
+`setup.sh` installs cuBLAS and cuDNN into the server's own environment when `nvidia-smi` sees a GPU. For Kokoro on the GPU it also installs ONNX Runtime GPU with the CUDA runtime, cuRAND and cuFFT. Nothing is installed system-wide. `voice-up` then picks the device at each start.
 
 | Device | Model | Median time per phrase | Phrases with every keyword |
 |---|---|---|---|

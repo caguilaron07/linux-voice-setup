@@ -29,9 +29,8 @@ if [[ "${1:-}" == "set" && "${2:-}" == "sttModel" && $# -eq 3 && "$3" != "auto" 
   exit 1
 fi
 # The same check voice-up makes: the CUDA provider and every NVIDIA library it loads.
-if [[ "${1:-}" == "set" && "${2:-}" == "ttsDevice" && $# -eq 3 && "$3" == "cuda" ]] && ! ttsGpuRuntime; then
-  echo "voice-config: the GPU speech runtime is not installed; rerun scripts/setup.sh" >&2
-  exit 1
+if [[ "${1:-}" == "set" && "${2:-}" == "ttsDevice" && $# -eq 3 ]]; then
+  requireTtsGpuRuntime voice-config "$3" || exit 1
 fi
 
 # -I keeps the interpreter from importing anything from the current directory.
