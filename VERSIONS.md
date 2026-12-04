@@ -29,10 +29,15 @@ Tested on 2026-12-03 (America/Chicago).
 | nvidia-cublas-cu12 | 12.9.3.13 | GPU only (not pinned) |
 | nvidia-cudnn-cu12 | 9.28.1.4 | GPU only, `>=9,<10`: ctranslate2 4.x loads `libcudnn.so.9` |
 | aiortc | 1.17.2 | |
-| av | 19.0.2 | RNNoise is unavailable with this version (not pinned) |
+| av | 16.1.0 | `<17`: pyrnnoise imports `av.option`, which av 17 removed; without it RNNoise noise suppression cannot load |
+| pyaudio | 0.2.14 | optional, `==0.2.14`: local audio transport (`--local`); builds from source, so the tested version is pinned |
+| PortAudio | 19.7.0 (Fedora `portaudio-devel`) | optional; needed to build PyAudio (not pinned) |
+| PySide6 (system `python3`) | 6.11.2 | optional; tray icon (not pinned) |
 | Model: GPU speech recognition | `large-v3-turbo` = `mobiuslabsgmbh/faster-whisper-large-v3-turbo` (snapshot `0a363e91`) | |
 | Model: CPU speech recognition | `small.en` = `Systran/faster-whisper-small.en` (snapshot `d1d751a5`) | |
 | Model: Kokoro | `kokoro-v1.0.onnx` sha256 `7d5df8ec…3636a6c5`, `voices-v1.0.bin` sha256 `bca610b8…1fbf7d` | |
+
+The `av`, `pyaudio` and PortAudio rows come from a second install in a scratch home directory on the same machine. There, PyAudio was built against PortAudio unpacked from the Fedora packages into a user directory, because `portaudio-devel` is not installed system-wide.
 
 ## Speech recognition benchmark
 

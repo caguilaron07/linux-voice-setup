@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# voice-mute: mute or unmute the voice mic. Bind `voice-mute` to a key in your desktop's shortcut settings.
+# Usage: voice-mute [toggle|on|off|status]   (default: toggle; on = muted)
+# Muting creates the empty file ~/.cache/claude-voice/muted. While it exists, the patched voice server turns
+# mic audio into silence before voice detection and speech-to-text, so nothing said is heard or queued.
+# Mute stays on until it is turned off, even across voice server restarts.
+# Without a terminal (a keyboard shortcut), the result is shown as a desktop notification.
+set -euo pipefail
+scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+# shellcheck source=scripts/voice-common.sh
+source "$scriptDir/voice-common.sh"
+muteFile="$stateDir/muted"
+
+isMuted() { [[ -e "$muteFile" ]]; }
+
+report() {
+  local message="Mic live"
+  isMuted && message="Mic muted"
+  echo "voice-mute: $message"
+  if [[ ! -t 1 ]] && command -v notify-send >/dev/null; then
+    # The hint makes a new notification replace the previous one instead of stacking.
+    notify-send -a "Claude voice" -t 1500 -h string:x-canonical-private-synchronous:claude-voice-mute "$message" 2>/dev/null || true
+  fi
+}
+
+# A failed change must be seen, also under a keyboard shortcut where stderr goes nowhere.
+failed() {
+  echo "voice-mute: $1" >&2
+  if [[ ! -t 1 ]] && command -v notify-send >/dev/null; then
+    notify-send -a "Claude voice" -u critical "Mic mute did not change" "$1" 2>/dev/null || true
+  fi
+  exit 1
+}
+
+setMuted() {
+  if [[ "$1" == 1 ]]; then
+    ensureStateDir 2>/dev/null || failed "could not create $stateDir; the mic is NOT muted"
+    { : >"$muteFile"; } 2>/dev/null || failed "could not create $muteFile; the mic is NOT muted"
+  else
+    rm -f "$muteFile" 2>/dev/null || failed "could not remove $muteFile; the mic is still muted"
+  fi
+}
+
+case "${1:-toggle}" in
+  toggle) if isMuted; then setMuted 0; else setMuted 1; fi; report ;;
+  on) setMuted 1; report ;;
+  off) setMuted 0; report ;;
+  status) if isMuted; then echo "muted"; else echo "live"; fi ;;
+  -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "voice-mute: unknown command: $1 (use toggle, on, off or status)" >&2; exit 2 ;;
+esac

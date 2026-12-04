@@ -27,13 +27,55 @@ if [[ -x "$toolPython" ]]; then
   grep -q "linux-voice-setup patch: localhost needs no STUN" "$runPy" && pass "STUN patch applied" || fail "STUN patch missing; run scripts/patch-pipecat.sh"
   grep -q "linux-voice-setup patch: drop an utterance" "$agentPy" && pass "dedupe patch applied" || fail "dedupe patch missing; run scripts/patch-pipecat.sh"
   grep -q "linux-voice-setup patch: STT model, device" "$agentPy" && pass "STT settings patch applied" || fail "STT settings patch missing; run scripts/patch-pipecat.sh"
+  ipcPy="$("$toolPython" -c 'import pipecat_mcp_server.agent_ipc as i; print(i.__file__)' 2>/dev/null | tail -1)"
+  grep -q "linux-voice-setup patch: local audio (PyAudio)" "$ipcPy" && pass "local audio patch applied (agent_ipc)" || fail "local audio patch missing in agent_ipc; run scripts/patch-pipecat.sh"
+  # One marker for each patch in agent.py, each the start of that patch's own comment.
+  for marker in "0.2 s of silence cut turns" "local audio has no echo cancellation" "clear the speech-waiting flag" \
+                "privacy mode. Once the pipeline" "no runner args means local audio" "an empty flag tells the PostToolUse hook" \
+                "mic mute. While" "mic mute (scripts/voice-mute)" "voice config. ~/.config" "voice state. Empty" \
+                "speaking flag for the status line" "listening flag for the status line" "no voice, so neither" \
+                "voice is on, for the status line" "voice and speed from the voice config" "noise suppression only when" \
+                "privacy latch" "listen latch" "speak latch" "start reset" "disconnect clear"; do
+    grep -qF "linux-voice-setup patch: $marker" "$agentPy" && pass "patch applied: $marker" || fail "patch missing ($marker); run scripts/patch-pipecat.sh"
+  done
+  kokoroPy="$("$toolPython" -c 'import pipecat_mcp_server.processors.kokoro_tts as k; print(k.__file__)' 2>/dev/null | tail -1)"
+  grep -qF "# linux-voice-setup patch: speed" "$kokoroPy" && pass "speed patch applied (kokoro_tts)" || fail "speed patch missing in kokoro_tts; run scripts/patch-pipecat.sh"
+  av="$(version av)"
+  if "$toolPython" -I -c 'from pyrnnoise import RNNoise' >/dev/null 2>&1; then
+    pass "RNNoise noise suppression available (av $av)"
+  else
+    fail "RNNoise does not import (av $av; needs av below 17); rerun scripts/setup.sh"
+  fi
+  if localAudioReady; then
+    pyaudioVersion="$(version pyaudio)"
+    [[ "$pyaudioVersion" == "0.2.14" ]] && pass "local audio available (PyAudio $pyaudioVersion)" || fail "PyAudio $pyaudioVersion is not the pinned 0.2.14; rerun scripts/setup.sh"
+  else
+    warn "local audio not installed (optional): $localAudioHelp"
+  fi
+  if [[ -f "$voiceConfigFile" ]]; then
+    if settings="$("$repoDir/scripts/voice-config" 2>&1)"; then
+      pass "voice settings: $(awk '{printf "%s%s=%s", sep, $1, $2; sep=", "}' <<<"$settings")"
+    else
+      warn "voice settings unreadable, so the defaults apply: $settings"
+    fi
+  else
+    pass "voice settings: defaults (no ~/.config/claude-voice/voice.json)"
+  fi
 else
   fail "pipecat-ai-mcp-server not installed; run scripts/setup.sh"
 fi
 
-for cmd in claude-voice voice-up voice-down; do
+for cmd in claude-voice voice-up voice-down voice-config voice-mute; do
   [[ "$(readlink "$HOME/.local/bin/$cmd")" == "$repoDir/scripts/$cmd" ]] && pass "$cmd linked" || fail "$cmd not linked; run scripts/setup.sh"
 done
+
+if [[ "$(readlink "$HOME/.local/bin/voice-tray")" == "$repoDir/scripts/voice-tray" ]]; then
+  pass "tray icon linked; state: $("$repoDir/scripts/voice-tray" --print-state 2>/dev/null || echo unreadable)"
+elif "$repoDir/scripts/voice-tray" --self-test >/dev/null 2>&1; then
+  warn "tray icon not linked (optional): rerun scripts/setup.sh without CLAUDE_VOICE_TRAY=0"
+else
+  warn "tray icon not linked (optional): needs PySide6 or PyQt6 for python3, then rerun scripts/setup.sh"
+fi
 
 echo "== Models"
 while read -r name sha; do
@@ -45,8 +87,7 @@ voices-v1.0.bin bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d
 EOF
 device="$(sttDevice)"
 model="$(sttModelFor "$device")"
-HF_HUB_OFFLINE=1 "$toolPython" -c "import sys; from faster_whisper.utils import download_model; download_model(sys.argv[1], local_files_only=True)" "$model" >/dev/null 2>&1 \
-  && pass "faster-whisper $model cached" || fail "faster-whisper model $model missing; run scripts/setup.sh"
+sttModelCached "$model" && pass "faster-whisper $model cached" || fail "faster-whisper model $model missing; run scripts/setup.sh"
 
 echo "== Speech recognition device"
 if [[ "$device" == "cuda" ]]; then
@@ -91,6 +132,11 @@ mode="$(jq -r '.permissions.defaultMode // "default"' "$HOME/.claude/settings.js
 pass "global defaultMode: $mode; claude-voice uses ${CLAUDE_VOICE_PERMISSION_MODE:-bypassPermissions}"
 
 echo "== Privacy"
+if [[ -d "$stateDir" ]]; then
+  [[ "$(stat -c %a "$stateDir")" == "700" ]] && pass "state folder ~/.cache/claude-voice is private (mode 700)" || warn "state folder ~/.cache/claude-voice is readable by others; voice-up sets mode 700"
+  filled="$(find "$stateDir" -maxdepth 1 -type f \( -name pending -o -name active -o -name listening -o -name speaking -o -name muted \) -size +0 2>/dev/null | head -5)"
+  [[ -z "$filled" ]] && pass "voice flag files are empty" || fail "voice flag files hold data: $filled"
+fi
 [[ -f "$HOME/.cache/claude-voice/pipecat.log" ]] && warn "debug log exists and may contain transcripts: ~/.cache/claude-voice/pipecat.log" || pass "no Pipecat debug log on disk"
 # /tmp is shared on Linux, so only this user's files count.
 audio="$(find "$HOME/.cache/claude-voice" "$HOME/.cache/kokoro-onnx" "${TMPDIR:-/tmp}" -maxdepth 2 -type f -user "$(id -un)" \( -name '*.wav' -o -name '*.mp3' -o -name '*.webm' -o -name '*.pcm' \) 2>/dev/null | head -5)"

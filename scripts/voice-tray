@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""voice-tray: system tray icon for the claude-voice server, with a mic mute toggle.
+
+Usage:
+  voice-tray                show the tray icon (voice-up starts it when setup.sh linked it)
+  voice-tray --print-state  print the current state once and exit (used by diagnose.sh)
+  voice-tray --self-test    check the state logic and that a Qt binding is installed
+
+The icon shows the same states as scripts/voice-status-line, read from the same empty flag files in
+~/.cache/claude-voice. It is read-only apart from the mute toggle, which creates or removes the `muted`
+flag exactly like scripts/voice-mute. Click the icon, or use its menu, to mute and unmute.
+Needs PySide6 or PyQt6 in the system python3. A second copy exits at once.
+"""
+
+import fcntl
+import os
+import re
+import signal
+import sys
+
+stateDir = os.path.expanduser("~/.cache/claude-voice")
+mutePath = os.path.join(stateDir, "muted")
+pollMs = 1000
+# The same command line test as isVoiceServerPid in scripts/voice-common.sh; keep the two in step.
+toolProcessPattern = re.compile(rb"pipecat-ai-mcp-server/bin/python[0-9.]* (.*pipecat-mcp-server|-c from multiprocessing)")
+
+# state -> (tooltip, icon theme names in order of preference, dimmed)
+stateLooks = {
+    "off": ("Voice server off", ("mic-off", "microphone-sensitivity-muted", "audio-input-microphone"), True),
+    "idle": ("Voice off, mic closed", ("mic-off", "microphone-sensitivity-muted", "audio-input-microphone"), True),
+    "working": ("Voice on, working", ("mic-ready", "microphone-sensitivity-medium", "audio-input-microphone"), False),
+    "listening": ("Listening", ("mic-on", "microphone-sensitivity-high", "audio-input-microphone"), False),
+    "speaking": ("Claude is speaking", ("audio-volume-high", "player-volume", "audio-speakers"), False),
+    "muted": ("Mic muted", ("microphone-sensitivity-muted", "mic-off", "audio-input-microphone-muted"), False),
+}
+fallbackColors = {"off": "#808080", "idle": "#808080", "working": "#3daee9", "listening": "#27ae60",
+                  "speaking": "#f67400", "muted": "#da4453"}
+
+
+def voiceState(serverRunning: bool, active: bool, speaking: bool, muted: bool, listening: bool) -> str:
+    """Decide the state to show. The order matches scripts/voice-status-line; keep the two in step."""
+    if not serverRunning:
+        return "off"
+    if not active:
+        return "idle"
+    if speaking:
+        return "speaking"
+    if muted:
+        return "muted"
+    if listening:
+        return "listening"
+    return "working"
+
+
+def serverRunning() -> bool:
+    """True while the PID file names a process from the Pipecat tool's virtualenv."""
+    try:
+        with open(os.path.join(stateDir, "pipecat.pid")) as f:
+            pid = int(f.read().strip())
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return toolProcessPattern.search(f.read().replace(b"\0", b" ")) is not None
+    except (OSError, ValueError):
+        return False
+
+
+def flag(name: str) -> bool:
+    return os.path.exists(os.path.join(stateDir, name))
+
+
+def isMuted() -> bool:
+    return os.path.exists(mutePath)
+
+
+def currentState(muted=None) -> str:
+    """The state to show. Pass muted when the caller has already read the mute flag."""
+    muted = isMuted() if muted is None else muted
+    return voiceState(serverRunning(), flag("active"), flag("speaking"), muted, flag("listening"))
+
+
+def setMuted(muted: bool) -> None:
+    """Create or remove the mute flag. Raises OSError when the flag cannot be changed."""
+    if muted:
+        os.makedirs(stateDir, mode=0o700, exist_ok=True)
+        open(mutePath, "a").close()
+    else:
+        try:
+            os.remove(mutePath)
+        except FileNotFoundError:
+            pass
+
+
+def stateFailures() -> list:
+    """Run the state table and return a message for each case that came out wrong."""
+    cases = [
+        ("no server", (False, False, False, False, False), "off"),
+        ("no server, stale flags", (False, True, True, False, True), "off"),
+        ("no server, muted", (False, False, False, True, False), "off"),
+        ("server up, voice not started", (True, False, False, False, False), "idle"),
+        ("voice not started, muted", (True, False, False, True, False), "idle"),
+        ("voice on, between turns", (True, True, False, False, False), "working"),
+        ("waiting in listen()", (True, True, False, False, True), "listening"),
+        ("Claude speaking", (True, True, True, False, False), "speaking"),
+        ("speaking wins over muted", (True, True, True, True, True), "speaking"),
+        ("muted while listening", (True, True, False, True, True), "muted"),
+        ("muted while working", (True, True, False, True, False), "muted"),
+    ]
+    failures = []
+    for name, inputs, expected in cases:
+        got = voiceState(*inputs)
+        if got != expected:
+            failures.append(f"{name}: expected {expected}, got {got}")
+    failures += [f"state {state} has no look" for state in {case[2] for case in cases} if state not in stateLooks]
+    return failures
+
+
+def loadQt():
+    """Return (binding name, QtCore, QtGui, QtWidgets) from PySide6 or PyQt6."""
+    try:
+        from PySide6 import QtCore, QtGui, QtWidgets
+        return "PySide6", QtCore, QtGui, QtWidgets
+    except ImportError:
+        from PyQt6 import QtCore, QtGui, QtWidgets
+        return "PyQt6", QtCore, QtGui, QtWidgets
+
+
+def selfTest() -> int:
+    failures = stateFailures()
+    for failure in failures:
+        print(f"voice-tray: self-test failed: {failure}", file=sys.stderr)
+    try:
+        binding = loadQt()[0]
+    except ImportError as e:
+        print(f"voice-tray: no Qt binding for {sys.executable}: {e}", file=sys.stderr)
+        return 1
+    if failures:
+        return 1
+    print(f"voice-tray: self-test passed ({binding})")
+    return 0
+
+
+def runTray() -> int:
+    os.makedirs(stateDir, mode=0o700, exist_ok=True)
+    lockFile = open(os.path.join(stateDir, "tray.lock"), "w")
+    try:
+        fcntl.flock(lockFile, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0  # another copy already shows the icon
+
+    try:
+        _, QtCore, QtGui, QtWidgets = loadQt()
+    except ImportError as e:
+        print(f"voice-tray: needs PySide6 or PyQt6 for {sys.executable}: {e}", file=sys.stderr)
+        return 1
+
+    app = QtWidgets.QApplication(sys.argv[:1])
+    app.setApplicationName("Claude voice")
+    app.setQuitOnLastWindowClosed(False)
+    # The tray host can come up after this process at login; wait for it for a while.
+    for _ in range(30):
+        if QtWidgets.QSystemTrayIcon.isSystemTrayAvailable():
+            break
+        QtCore.QThread.sleep(1)
+    else:
+        print("voice-tray: this desktop has no system tray", file=sys.stderr)
+        return 1
+
+    def iconFor(state):
+        _, names, dimmed = stateLooks[state]
+        for name in names:
+            if QtGui.QIcon.hasThemeIcon(name):
+                icon = QtGui.QIcon.fromTheme(name)
+                return QtGui.QIcon(icon.pixmap(64, 64, QtGui.QIcon.Mode.Disabled)) if dimmed else icon
+        # No icon theme: a plain colored dot.
+        pixmap = QtGui.QPixmap(64, 64)
+        pixmap.fill(QtGui.QColor(0, 0, 0, 0))
+        painter = QtGui.QPainter(pixmap)
+        painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+        painter.setBrush(QtGui.QColor(fallbackColors[state]))
+        painter.setPen(QtGui.QColor(0, 0, 0, 0))
+        painter.drawEllipse(8, 8, 48, 48)
+        painter.end()
+        return QtGui.QIcon(pixmap)
+
+    tray = QtWidgets.QSystemTrayIcon()
+    menu = QtWidgets.QMenu()
+    stateItem = menu.addAction("")
+    stateItem.setEnabled(False)
+    muteItem = menu.addAction("Mute mic")
+    muteItem.setCheckable(True)
+    menu.addSeparator()
+    quitItem = menu.addAction("Quit")
+    tray.setContextMenu(menu)
+    shown = {"state": None, "muted": None}
+
+    def refresh():
+        muted = isMuted()
+        state = currentState(muted)
+        if state != shown["state"]:
+            shown["state"] = state
+            title = stateLooks[state][0]
+            tray.setIcon(iconFor(state))
+            tray.setToolTip(f"Claude voice: {title}")
+            stateItem.setText(title)
+        if muted != shown["muted"]:
+            shown["muted"] = muted
+            muteItem.setChecked(muted)
+
+    def toggleMute():
+        try:
+            setMuted(not isMuted())
+        except OSError as e:
+            tray.showMessage("Claude voice", f"Could not change mute: {e}")
+        refresh()
+
+    def onActivated(reason):
+        if reason == QtWidgets.QSystemTrayIcon.ActivationReason.Trigger:
+            toggleMute()
+
+    muteItem.triggered.connect(lambda _checked=False: toggleMute())
+    quitItem.triggered.connect(app.quit)
+    tray.activated.connect(onActivated)
+    # The timer also lets Python handle SIGTERM and SIGINT while Qt runs its event loop.
+    signal.signal(signal.SIGTERM, lambda *_: app.quit())
+    signal.signal(signal.SIGINT, lambda *_: app.quit())
+    timer = QtCore.QTimer()
+    timer.timeout.connect(refresh)
+    timer.start(pollMs)
+    refresh()
+    tray.show()
+    return app.exec()
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args == ["--self-test"]:
+        return selfTest()
+    if args == ["--print-state"]:
+        print(currentState())
+        return 0
+    if args and args[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if args:
+        print(f"voice-tray: unknown argument: {args[0]} (try --help)", file=sys.stderr)
+        return 2
+    return runTray()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

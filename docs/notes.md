@@ -51,3 +51,17 @@ Everything above this section was recorded on macOS for `mac-voice-setup`. This 
 - **ONNX Runtime telemetry.** The `onnxruntime<1.29` pin was needed on macOS. On Linux, 1.28.0 opened no outbound connection on model load (`diagnose.sh --network`). 1.29+ was not tested on Linux, so the pin stays.
 - **Banshee profile removed.** Banshee is a macOS app. VoiceMode and Handy were not trialed on Linux.
 - **macOS commands replaced.** `shasum` became `sha256sum`, `afplay` became the first of `pw-play`, `paplay`, `aplay` or `ffplay`, and `say` became `espeak-ng` or `spd-say`. The benchmark synthesizes its input with Kokoro where it used `say`.
+
+## Mac feature port (2026-12-03)
+
+This section records what changed when the features added to `mac-voice-setup` after the fork were ported.
+
+- **RNNoise loads on Linux with `av<17`.** The pin resolves to `av` 16.1.0 with the same `aiortc` 1.17.2 and `faster-whisper` 1.1.1 as before. With `noiseSuppression` on, the filter starts and the smoke test passes on Kokoro speech, on the GPU. Live speech was not tested. The RNNoise entry above predates this pin.
+- **PyAudio has no Linux wheel.** It builds from source and needs `portaudio.h` and a C compiler, so `setup.sh` adds it only when both are present. The base install never depends on it.
+- **Local audio goes through PipeWire without extra setup.** PortAudio's default host is ALSA, and the ALSA default device is the PipeWire plugin. The server's streams show up as `PipeWire ALSA [python3.12]`, capturing 16 kHz mono and playing 24 kHz mono.
+- **Local audio was verified through virtual devices, not a real mic.** Two `module-null-sink` nodes stood in for the speaker and the mic, and a scratch `~/.asoundrc` pointed the ALSA default at them. `speak()`, `listen()`, the mic being ignored while Claude speaks, and the mic being released on `stop()` all passed.
+- **`pw-play --target` falls back to the real speakers for a virtual source.** To feed an `Audio/Source/Virtual` node, start the player with `node.autoconnect = false` and connect it with `pw-link`.
+- **`sttModel` is read by `voice-up`, not by the server.** The model already reaches the server through `CLAUDE_VOICE_STT_MODEL`, so the voice setting slots in below that variable and above the device default. It takes effect at the next server start, unlike `voice` and `speed`.
+- **No global mute key.** The macOS app binds F5 through Carbon. On Wayland an app cannot grab a key itself, and F5 reloads the page in browsers, so `voice-mute` is a command to bind in the desktop's shortcut settings.
+- **`voice-down` escalated to `kill -9` on every stop in these runs.** The audio child and its helper process outlived the 3 s wait each time.
+- **A second `start()` leaves the first one's flag files in place** until the new audio child sets them again. `active` can therefore show a moment before the new pipeline is up.
