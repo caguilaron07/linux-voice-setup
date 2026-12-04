@@ -60,7 +60,7 @@ On a GPU machine `setup.sh` also installs ONNX Runtime GPU 1.26.0 in place of th
 
 The numbers come from a 40-sentence Kokoro benchmark on the test machine. In the live server, the silence after a short first sentence such as "Found it." dropped from about 3.5 s on the CPU to 0.26 s on the GPU, which is Kokoro's own pause.
 
-The default, `auto`, picks the GPU when ONNX Runtime GPU is installed, `nvidia-smi` works, and GPU 0 has enough free memory at `voice-up`: 1300 MiB, or 3400 MiB when speech recognition is on the GPU too. Otherwise Kokoro runs on the CPU. The 3400 MiB figure is measured with the default GPU speech recognition model, `large-v3-turbo`. With another `sttModel`, set `ttsDevice` explicitly if auto picks the wrong device. When CUDA fails at load or during synthesis, Kokoro moves to the CPU for the rest of that voice session and leaves an empty `~/.cache/claude-voice/tts-cpu-fallback` file. `scripts/diagnose.sh` reports both. While a voice server runs, it reports that server's device and skips its own CUDA load probe, so it never competes for video memory. Run `voice-down` first to probe.
+The default, `auto`, picks the GPU when ONNX Runtime GPU is installed, `nvidia-smi` works, and GPU 0 has enough free memory at `voice-up`: 1300 MiB, or 3400 MiB when speech recognition is on the GPU too. Otherwise Kokoro runs on the CPU. The 3400 MiB figure is measured with the default GPU speech recognition model, `large-v3-turbo`. With another `sttModel`, set `ttsDevice` explicitly if auto picks the wrong device. When CUDA fails at load or during synthesis, Kokoro moves to the CPU for the rest of that voice session and leaves an empty `~/.cache/claude-voice/tts-cpu-fallback` file. `voice-up` then reports the running server as `cpu (fell back from cuda)`, and `scripts/diagnose.sh` reports both. While a voice server runs, it reports that server's device and skips its own CUDA load probe, so it never competes for video memory. Run `voice-down` first to probe.
 
 ```sh
 CLAUDE_VOICE_TTS_DEVICE=cpu voice-up              # force the CPU for one server start
@@ -68,7 +68,9 @@ CLAUDE_VOICE_TTS_THREADS=4 voice-up               # CPU threads for Kokoro; the 
 voice-config set ttsDevice cpu                    # the same as a setting, from the next server start
 ```
 
-`CLAUDE_VOICE_TTS_DEVICE` set to `cuda` or `cpu` restarts a running server that uses the other device. That drops voice for every Claude session using it. The `ttsDevice` setting never restarts a running server. It applies at the next server start.
+`CLAUDE_VOICE_TTS_DEVICE` set to `cuda` or `cpu` restarts a running server that uses the other device. That drops voice for every Claude session using it. The `ttsDevice` setting never restarts a running server. It applies at the next server start. Any restart picks the device again, so auto mode measures free memory with the old server gone.
+
+`CLAUDE_VOICE_TTS_DEVICE=cuda` without ONNX Runtime GPU makes `voice-up` exit with an error and leaves a running server alone. `ttsDevice cuda` from the voice settings falls back to the CPU with a warning instead, and `voice-config` refuses to set it until `setup.sh` has installed the GPU build.
 
 `setup.sh` also reads `ttsDevice`. Run `voice-config set ttsDevice cpu` before `scripts/setup.sh` to install the CPU build of ONNX Runtime instead of the GPU build. `CLAUDE_VOICE_TTS_DEVICE=cpu scripts/setup.sh` does the same for one run only, and the next plain `setup.sh` reinstalls the GPU build.
 
@@ -136,7 +138,7 @@ python3 -m pytest -q
 ## Privacy and permissions
 
 - Speech recognition and synthesis run on this machine. There is no cloud fallback.
-- Both ports listen on loopback only. Google STUN is removed, and `HF_HUB_OFFLINE=1` blocks Hugging Face calls. `diagnose.sh --network` loads a model and checks for outbound connections.
+- Both ports listen on loopback only. Google STUN is removed, and `HF_HUB_OFFLINE=1` blocks Hugging Face calls. `diagnose.sh --network` loads Kokoro on the CPU, and on the CUDA provider when Kokoro runs on the GPU, and checks for outbound connections.
 - No audio, transcripts or logs are saved by default. The server, the hook, the status line and the tray icon talk through empty flag files in `~/.cache/claude-voice`, such as `pending` while speech waits for Claude. They hold no words, and the directory is readable only by you.
 - In local mode the mic belongs to the voice server. `stop()` releases it, and the server stops when the last local session exits.
 - The voice MCP server exists only in `claude-voice` sessions.
@@ -165,6 +167,7 @@ Your Claude Code settings are never changed.
 ## Open issues
 
 - **Not yet tested with a real microphone**, in a browser or in local mode. The smoke test covers the browser path with synthetic audio. Local mode was run once through two virtual PipeWire devices, with PyAudio built against PortAudio 19.7.0 unpacked from the Fedora package. Run the live script in [`docs/test-script.md`](docs/test-script.md) to close this.
+- **Kokoro on the GPU is not yet confirmed by ear.** It was added to remove the pauses between sentences that made speech stutter on the CPU. Benchmarks and the smoke test pass. The fallback to the CPU was tested with simulated CUDA failures only.
 - **Local audio** has no echo cancellation, so it needs headphones.
 - **Duplicate utterances during tool runs.** Patched and verified in simulation on macOS, not yet retested live.
 - **Noise suppression is untested on live speech here.** RNNoise loads with the `av<17` pin and passes the smoke test on Kokoro speech. On macOS it misheard live speech, so it stays off by default.
@@ -177,6 +180,6 @@ Your Claude Code settings are never changed.
 
 ## Manual tests still to run
 
-- A live `claude-voice` session with a real microphone, in the browser and with `--local` and headphones.
+- A live `claude-voice` session with a real microphone, in the browser and with `--local` and headphones. Listen for pauses between sentences with Kokoro on the GPU, and run `diagnose.sh` during it to confirm there was no CPU fallback.
 - Interrupting a running task by voice, and "privacy mode" followed by "resume".
 - `voice-mute` from a keyboard shortcut during a live session.
