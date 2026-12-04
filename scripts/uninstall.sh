@@ -25,7 +25,7 @@ run() {
 cat <<EOF
 This removes:
   - the running voice server (voice-down)
-  - uv tool pipecat-ai-mcp-server and its virtualenv (including the CUDA libraries, if installed)
+  - uv tool pipecat-ai-mcp-server and its virtualenv (including the CUDA libraries and ONNX Runtime GPU, if installed)
   - Hugging Face cache entries for faster-whisper large-v3-turbo and small.en (about 2.1 GB)
   - ~/.local/share/claude-voice (Kokoro model files), ~/.cache/kokoro-onnx, ~/.cache/claude-voice
   - ~/.config/claude-voice (voice settings)

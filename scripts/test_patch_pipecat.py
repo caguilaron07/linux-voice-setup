@@ -5,11 +5,13 @@ Set PIPECAT_WHEEL_DIR to a folder holding both wheels to run offline; otherwise 
 with pip, and the tests are skipped if that fails, or fail when CLAUDE_VOICE_REQUIRE_WHEELS=1.
 """
 
+import concurrent.futures
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import types
 import zipfile
 
 import pytest
@@ -282,7 +284,7 @@ def test_server_defaults_match_voice_config(workDir, tmp_path):
     line = next(l for l in text.splitlines() if l.startswith("defaults = "))
     scope = {}
     exec(line, scope)
-    assert {k: v for k, v in scope["defaults"].items() if k != "sttModel"} == serverDefaults
+    assert {k: v for k, v in scope["defaults"].items() if k not in ("sttModel", "ttsDevice")} == serverDefaults
 
 
 def test_ambiguous_upstream_code_stops_without_writing(workDir):
@@ -296,3 +298,257 @@ def test_ambiguous_upstream_code_stops_without_writing(workDir):
     assert result.returncode != 0
     assert "appears 2 times" in result.stderr
     assert snapshot(workDir) == before
+
+
+ttsDeviceHead = "# linux-voice-setup patch: TTS device. Kokoro runs on CLAUDE_VOICE_TTS_DEVICE"
+ttsDeviceAnchor = "class KokoroTTSService(TTSService):\n"
+
+
+class FakeLogger:
+    def __init__(self):
+        self.warnings, self.infos = [], []
+
+    def warning(self, message):
+        self.warnings.append(message)
+
+    def info(self, message):
+        self.infos.append(message)
+
+
+def fakeOnnxruntime(cudaLoads: bool = True):
+    """A stand-in onnxruntime module. Sessions record their options and providers; flags on the module make
+    CUDA fail to load, or make run() fail on CUDA or on the CPU."""
+    rt = types.ModuleType("onnxruntime")
+    rt.sessions, rt.cudaLoads, rt.cudaRunFails, rt.cpuRunFails = [], cudaLoads, False, False
+
+    class SessionOptions:
+        def __init__(self):
+            self.log_severity_level = 2
+            self.intra_op_num_threads = 0
+
+    class InferenceSession:
+        def __init__(self, path, sess_options=None, providers=None):
+            self._model_path, self.options, self.providers = path, sess_options, list(providers)
+            names = [p[0] if isinstance(p, tuple) else p for p in self.providers]
+            self.effective = names if rt.cudaLoads else [n for n in names if n != "CUDAExecutionProvider"]
+            rt.sessions.append(self)
+
+        def get_providers(self):
+            return self.effective
+
+        def run(self, outputNames, inputFeed, runOptions=None):
+            onCuda = self.effective[0] == "CUDAExecutionProvider"
+            if (rt.cudaRunFails and onCuda) or (rt.cpuRunFails and not onCuda):
+                raise RuntimeError("fake run failure")
+            return ["cuda" if onCuda else "cpu"]
+
+    rt.SessionOptions, rt.InferenceSession = SessionOptions, InferenceSession
+    return rt
+
+
+class FakeKokoro:
+    """kokoro_onnx.Kokoro reduced to what lvsKokoro uses: from_session, get_voices and create."""
+    createFails = False
+
+    @classmethod
+    def from_session(cls, session, voicesPath):
+        instance = cls()
+        instance.sess, instance.created = session, []
+        return instance
+
+    def get_voices(self):
+        return ["af_heart", "am_michael"]
+
+    def create(self, text, voice, lang, speed):
+        if self.createFails:
+            raise RuntimeError("fake warm-up failure")
+        self.created.append(voice)
+        return self.sess.run(None, {"text": text})
+
+
+@pytest.fixture
+def ttsBlock(workDir) -> str:
+    patchedOnce(workDir)
+    kokoro = (workDir / sourceFiles["kokoro"]).read_text()
+    return kokoro[kokoro.index(ttsDeviceHead):kokoro.index(ttsDeviceAnchor)]
+
+
+@pytest.fixture
+def loadTts(ttsBlock, monkeypatch, tmp_path):
+    """Run the injected TTS device block with a fake onnxruntime and HOME in a temp dir; return its namespace."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_VOICE_TTS_DEVICE", raising=False)
+    monkeypatch.setenv("CLAUDE_VOICE_TTS_THREADS", "6")
+    (tmp_path / ".cache/claude-voice").mkdir(parents=True)
+
+    def load(rt):
+        monkeypatch.setitem(sys.modules, "onnxruntime", rt)
+        scope = {"os": os, "logger": FakeLogger(), "Kokoro": FakeKokoro}
+        exec(ttsBlock, scope)
+        return scope
+    return load
+
+
+def fallbackFlag(home: pathlib.Path) -> pathlib.Path:
+    return home / ".cache/claude-voice/tts-cpu-fallback"
+
+
+@pytest.mark.parametrize("device, expected", [
+    ("cuda", [("CUDAExecutionProvider", {"device_id": 0}), "CPUExecutionProvider"]),
+    ("cpu", ["CPUExecutionProvider"]),
+    (None, ["CPUExecutionProvider"]),
+    ("bogus", ["CPUExecutionProvider"]),
+])
+def test_tts_device_providers(loadTts, monkeypatch, device, expected):
+    rt = fakeOnnxruntime()
+    scope = loadTts(rt)
+    if device is not None:
+        monkeypatch.setenv("CLAUDE_VOICE_TTS_DEVICE", device)
+    kokoro = scope["lvsKokoro"]("/models/kokoro.onnx", "/models/voices.bin", "af_heart")
+    assert {repr(s.providers) for s in rt.sessions} == {repr(expected)}
+    for session in rt.sessions:
+        assert not any("Tensorrt" in str(p) for p in session.providers)
+        assert session.options.log_severity_level == 3
+        assert session.options.intra_op_num_threads == 6
+    # Only a CUDA session gets the warm-up synthesis.
+    assert kokoro.created == (["af_heart"] if device == "cuda" else [])
+    assert kokoro.sess._model_path == "/models/kokoro.onnx"
+
+
+def test_tts_load_fallback_sets_flag(loadTts, monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_VOICE_TTS_DEVICE", "cuda")
+    rt = fakeOnnxruntime(cudaLoads=False)
+    scope = loadTts(rt)
+    kokoro = scope["lvsKokoro"]("/m.onnx", "/v.bin", "af_heart")
+    assert kokoro.sess.lvsDevice == "cpu"
+    assert fallbackFlag(tmp_path).exists()
+    assert fallbackFlag(tmp_path).read_bytes() == b""
+    assert scope["logger"].warnings
+    assert scope["logger"].infos == ["TTS on cpu"]
+    rt.cudaLoads = True
+    kokoro = scope["lvsKokoro"]("/m.onnx", "/v.bin", "af_heart")
+    assert kokoro.sess.lvsDevice == "cuda"
+    assert not fallbackFlag(tmp_path).exists()
+
+
+def test_tts_run_fallback(loadTts, tmp_path):
+    rt = fakeOnnxruntime()
+    scope = loadTts(rt)
+    session = scope["LvsTtsSession"]("/m.onnx", "cuda")
+    assert session.run(None, {}) == ["cuda"]
+    rt.cudaRunFails = True
+    assert session.run(None, {}) == ["cpu"]
+    assert session.lvsDevice == "cpu"
+    assert fallbackFlag(tmp_path).exists()
+    rt.cudaRunFails = False
+    assert session.run(None, {}) == ["cpu"]
+    assert len(rt.sessions) == 2
+
+
+def test_tts_run_fallback_reraises_when_the_cpu_fails_too(loadTts, tmp_path):
+    rt = fakeOnnxruntime()
+    scope = loadTts(rt)
+    session = scope["LvsTtsSession"]("/m.onnx", "cuda")
+    rt.cudaRunFails = rt.cpuRunFails = True
+    with pytest.raises(RuntimeError):
+        session.run(None, {})
+    assert session.lvsDevice == "cuda"
+    assert not fallbackFlag(tmp_path).exists()
+    # The CPU session built for the failed retry is reused, not built again.
+    with pytest.raises(RuntimeError):
+        session.run(None, {})
+    assert len(rt.sessions) == 2
+    rt.cudaRunFails = rt.cpuRunFails = False
+    assert session.run(None, {}) == ["cuda"]
+    rt.cudaRunFails = True
+    assert session.run(None, {}) == ["cpu"]
+    assert len(rt.sessions) == 2
+
+
+def test_tts_run_fallback_from_many_threads_builds_one_cpu_session(loadTts):
+    rt = fakeOnnxruntime()
+    scope = loadTts(rt)
+    session = scope["LvsTtsSession"]("/m.onnx", "cuda")
+    rt.cudaRunFails = True
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda _: session.run(None, {}), range(16)))
+    assert results == [["cpu"]] * 16
+    assert len(rt.sessions) == 2
+
+
+def test_tts_cpu_run_error_is_not_retried(loadTts):
+    rt = fakeOnnxruntime()
+    scope = loadTts(rt)
+    session = scope["LvsTtsSession"]("/m.onnx", "cpu")
+    rt.cpuRunFails = True
+    with pytest.raises(RuntimeError):
+        session.run(None, {})
+    assert len(rt.sessions) == 1
+
+
+def fakeSysfs(root: pathlib.Path, cores: dict, pCores: str | None = None) -> pathlib.Path:
+    """A sysfs tree: cores maps a CPU number to its core id; pCores is the cpu_core list of a hybrid CPU."""
+    for cpu, coreId in cores.items():
+        topology = root / f"devices/system/cpu/cpu{cpu}/topology"
+        topology.mkdir(parents=True)
+        (topology / "physical_package_id").write_text("0\n")
+        (topology / "core_id").write_text(f"{coreId}\n")
+    if pCores is not None:
+        (root / "devices/cpu_core").mkdir(parents=True)
+        (root / "devices/cpu_core/cpus").write_text(pCores + "\n")
+    return root
+
+
+def test_tts_threads_sysfs(loadTts, monkeypatch, tmp_path):
+    scope = loadTts(fakeOnnxruntime())
+    monkeypatch.delenv("CLAUDE_VOICE_TTS_THREADS")
+    threads = scope["lvsTtsThreads"]
+    # Hybrid: 6 P-cores with two threads each (CPUs 0-11) and 8 E-cores (CPUs 12-19).
+    hybrid = fakeSysfs(tmp_path / "hybrid", {**{c: c // 2 for c in range(12)}, **{c: c for c in range(12, 20)}}, "0-11")
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(20)))
+    assert threads(str(hybrid)) == 6
+    # Pinned to E-cores only: those are the cores it can use.
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {12, 13, 14, 15})
+    assert threads(str(hybrid)) == 4
+    # Not hybrid: 8 cores with two threads each count as 8.
+    plain = fakeSysfs(tmp_path / "plain", {c: c % 8 for c in range(16)})
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(16)))
+    assert threads(str(plain)) == 8
+    assert threads(str(tmp_path / "missing")) == 0
+    assert not scope["logger"].warnings
+    monkeypatch.setenv("CLAUDE_VOICE_TTS_THREADS", "4")
+    assert threads(str(plain)) == 4
+    for bad in ("0", "x", "-2", "\u00b2", "\u0663"):
+        monkeypatch.setenv("CLAUDE_VOICE_TTS_THREADS", bad)
+        assert threads(str(plain)) == 8
+    assert len(scope["logger"].warnings) == 5
+
+
+def test_tts_warmup_failure_swallowed(loadTts, monkeypatch):
+    monkeypatch.setenv("CLAUDE_VOICE_TTS_DEVICE", "cuda")
+    monkeypatch.setattr(FakeKokoro, "createFails", True)
+    scope = loadTts(fakeOnnxruntime())
+    kokoro = scope["lvsKokoro"]("/m.onnx", "/v.bin", "no_such_voice")
+    assert isinstance(kokoro, FakeKokoro)
+    assert any("warm-up" in w for w in scope["logger"].warnings)
+
+
+def test_tts_warmup_uses_a_known_voice(loadTts, monkeypatch):
+    monkeypatch.setenv("CLAUDE_VOICE_TTS_DEVICE", "cuda")
+    scope = loadTts(fakeOnnxruntime())
+    assert scope["lvsKokoro"]("/m.onnx", "/v.bin", "no_such_voice").created == ["af_heart"]
+
+
+def test_tts_block_marker_update(workDir):
+    fresh = patchedOnce(workDir)
+    kokoroFile = workDir / sourceFiles["kokoro"]
+    kokoro = kokoroFile.read_text()
+    line = '    options.log_severity_level = 3\n'
+    assert kokoro.count(line) == 1
+    kokoroFile.write_text(kokoro.replace(line, '    options.log_severity_level = 2\n'))
+    result = runPatcher(workDir)
+    assert result.returncode == 0, result.stderr
+    assert "tts device patch updated in kokoro_tts.py" in result.stdout
+    assert snapshot(workDir) == fresh
+    assert fresh["kokoro"].count(ttsDeviceHead) == 1
+    assert fresh["kokoro"].count(ttsDeviceAnchor) == 1

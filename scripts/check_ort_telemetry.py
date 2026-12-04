@@ -5,9 +5,13 @@ disable_telemetry_events() does not stop it (tested 2026-12-03). The Linux setup
 same pin and uses this check to confirm the installed version stays quiet. Run with the Python whose
 onnxruntime you want to check, for example:
   ~/.local/share/uv/tools/pipecat-ai-mcp-server/bin/python -I scripts/check_ort_telemetry.py
+--provider NAME loads the model on another execution provider (default CPUExecutionProvider). For the
+GPU build, put the CUDA libraries on the path first:
+  LD_LIBRARY_PATH=... python -I scripts/check_ort_telemetry.py --provider CUDAExecutionProvider
 Exit code 0 = no outbound connections, 1 = outbound connections seen, 2 = could not run.
 """
 
+import argparse
 import os
 import subprocess
 import sys
@@ -26,6 +30,9 @@ def remoteConnections() -> set[str]:
 
 def main() -> int:
     """Loads the model, samples connections for 10 s, prints a verdict."""
+    parser = argparse.ArgumentParser(description="Report outbound connections made while ONNX Runtime loads Kokoro.")
+    parser.add_argument("--provider", default="CPUExecutionProvider", help="execution provider to load the model on")
+    provider = parser.parse_args().provider
     try:
         import onnxruntime
     except ImportError:
@@ -34,7 +41,17 @@ def main() -> int:
     if not os.path.exists(modelPath):
         print(f"check_ort_telemetry: model not found at {modelPath}; run scripts/setup.sh")
         return 2
-    onnxruntime.InferenceSession(modelPath, providers=["CPUExecutionProvider"])
+    try:
+        onnxruntime.set_default_logger_severity(3)
+        options = onnxruntime.SessionOptions()
+        options.log_severity_level = 3  # the CUDA provider logs harmless Memcpy and ScatterND warnings
+        session = onnxruntime.InferenceSession(modelPath, options, providers=[provider])
+    except Exception as e:
+        print(f"check_ort_telemetry: cannot load the model on {provider}: {e}")
+        return 2
+    if session.get_providers()[0] != provider:
+        print(f"check_ort_telemetry: {provider} did not load; the session uses {session.get_providers()[0]}")
+        return 2
     seen: set[str] = set()
     for _ in range(40):
         seen |= remoteConnections()
@@ -43,7 +60,7 @@ def main() -> int:
     if seen:
         print(f"FAIL onnxruntime {version} opened outbound connections: {sorted(seen)}")
         return 1
-    print(f"PASS onnxruntime {version}: no outbound connections on model load")
+    print(f"PASS onnxruntime {version} ({provider}): no outbound connections on model load")
     return 0
 
 

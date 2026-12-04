@@ -65,3 +65,28 @@ This section records what changed when the features added to `mac-voice-setup` a
 - **No global mute key.** The macOS app binds F5 through Carbon. On Wayland an app cannot grab a key itself, and F5 reloads the page in browsers, so `voice-mute` is a command to bind in the desktop's shortcut settings.
 - **`voice-down` escalated to `kill -9` on every stop in these runs.** The audio child and its helper process outlived the 3 s wait each time.
 - **A second `start()` leaves the first one's flag files in place** until the new audio child sets them again. `active` can therefore show a moment before the new pipeline is up.
+
+## Kokoro on the GPU (2026-12-04)
+
+This section records the research behind running Kokoro on the NVIDIA GPU.
+
+- **CUDA 13 and cuDNN collision.** `onnxruntime-gpu` 1.27 and later are built for CUDA 13. Their cuDNN wheel writes into the same `nvidia/cudnn/lib` folder as `nvidia-cudnn-cu12`, and Kokoro then failed with `CUDNN_STATUS_SUBLIBRARY_VERSION_MISMATCH`. 1.26.0 is the last CUDA 12 build, and it shares the cuBLAS and cuDNN wheels with ctranslate2.
+- **Exactly one ONNX Runtime package.** `onnxruntime` and `onnxruntime-gpu` write the same files. GPU installs pass `--excludes onnxruntime` to `uv tool install` and drop the `<1.29` pin. uv stores the excluded names in the tool receipt, so a later `uv tool upgrade` keeps the CPU package out.
+- **TensorRT banner.** kokoro-onnx's default provider list asks for TensorRT first, which logs errors on a GPU install and can crash when no CUDA device is visible. The patch, `smoke_test.py` and `stt_bench.py` pass providers explicitly.
+- **Quiet CPU fallback with two lib dirs.** With only the cuBLAS and cuDNN dirs on `LD_LIBRARY_PATH`, the CUDA provider fails to load and the session comes up on the CPU without an exception. It needs the CUDA runtime, cuRAND and cuFFT dirs too, so `cudaLibPath` now globs `nvidia/*/lib`, and `voice-up` sets the path when either device is `cuda`.
+- **Dead ends.** `cudnn_conv_algo_search` made no measurable difference, and `arena_extend_strategy=kSameAsRequested` used more VRAM. A `gpu_mem_limit` below 1 GiB broke long sentences.
+- **CPU speed of the GPU wheel.** In interleaved runs its CPU provider matched the `onnxruntime` 1.28 CPU build within noise, but the host load (average 22 to 35) was too high to call it. CPU-only installs keep plain `onnxruntime<1.29`, the version the telemetry check passed on.
+- **Linux only.** The Mac counterpart, the CoreML execution provider, was not investigated.
+
+### Live measurements on the RTX 3050 Ti (2026-12-04)
+
+These ran against the live server from a scratch `HOME`, with `smoke_test.py` and a WebRTC client that timed the audio it received.
+
+- **Smoke test.** It passed on all four device combinations, and `tts-cpu-fallback` stayed absent with Kokoro on `cuda`.
+- **Video memory.** Whisper `large-v3-turbo` alone peaked at 2244 MiB in the audio process. Kokoro alone peaked at 1184 MiB, and its arena stops growing at about 1134 MiB in a standalone process, because kokoro-onnx caps a batch at 510 tokens. Both together peaked at 3130 MiB, about 300 MiB less than the sum, because they share one CUDA context. `sttVramMiB` went from 2300 to 2100, so `auto` needs 3400 MiB free next to Whisper, about 270 MiB above the peak.
+- **Sentence gap.** The test reply was a short sentence, "Found it.", followed by a 170-character sentence. On `cuda` the silence after "Found it." was 0.26 s, which is Kokoro's own pause, and the long sentence took 0.44 to 0.63 s to synthesize. On `cpu` the silence was 3.2 to 3.7 s, and the long sentence took 3.8 to 4.2 s. The first audio arrived 0.3 s after `speak()` on `cuda` and 0.7 s after it on `cpu`. The whole reply ended after 15.1 s on `cuda` and 18.4 to 18.9 s on `cpu`.
+- **CPU-only install.** With `nvidia-smi` hidden behind a stub that exits 1, `setup.sh` installed `onnxruntime` 1.28.0 with no `onnxruntime-gpu`, no NVIDIA wheels and no `excludes` line, at 1.2 GB. `diagnose.sh --network` and the smoke test passed on `cpu`. The GPU install took 4.2 GB.
+- **Switching builds.** `CLAUDE_VOICE_TTS_DEVICE=cpu setup.sh` reinstalled cleanly to `onnxruntime` 1.28.0, and the next plain `setup.sh` switched back to `onnxruntime-gpu` 1.26.0 with `excludes`. The variable lasts one run. The `ttsDevice` voice setting is what keeps the CPU build. A rerun with nothing to change reinstalled nothing.
+- **cuDNN differs by install.** The switch to the CPU build resolved a different `nvidia-cudnn-cu12` (688.9 MiB) from the one the `onnxruntime-gpu` extras pin. That install was not smoke-tested with speech recognition on `cuda`.
+- **Not covered live.** The CPU fallback at load and at run time never triggered, so only the unit tests with fakes cover it. No session used a real mic and speakers.
+- **`voice-down` forced every stop.** It printed `forcing: <pids>` after every run, including `cpu`/`cpu`, so the cause is probably not the GPU. It matches the forced stops recorded in the Mac feature port section above.

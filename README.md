@@ -2,7 +2,7 @@
 
 Hands-free voice conversation with Claude Code on Linux, fully local. You speak, Claude works in your normal terminal session, and Claude answers out loud in short sentences. Code stays on screen.
 
-This is the Linux port of `mac-voice-setup`. It uses the [Pipecat MCP server](https://github.com/pipecat-ai/pipecat-mcp-server) 0.0.12, pinned and patched by this repo. Speech recognition is faster-whisper, on an NVIDIA GPU when one is present and on the CPU otherwise. Speech output is Kokoro, and turn detection is Silero VAD plus Smart Turn. Audio runs in a browser tab on `localhost:7860` by default, or through the default mic and speakers with `--local`.
+This is the Linux port of `mac-voice-setup`. It uses the [Pipecat MCP server](https://github.com/pipecat-ai/pipecat-mcp-server) 0.0.12, pinned and patched by this repo. Speech recognition is faster-whisper, on an NVIDIA GPU when one is present and on the CPU otherwise. Speech output is Kokoro, also on the NVIDIA GPU when one is present. Turn detection is Silero VAD plus Smart Turn. Audio runs in a browser tab on `localhost:7860` by default, or through the default mic and speakers with `--local`.
 
 Tested on Nobara 44 with an RTX 3050 Ti. Tested versions are in [`VERSIONS.md`](VERSIONS.md). The candidate comparison in [`docs/comparison.md`](docs/comparison.md) and the trial results in `results/trial-*.md` were recorded on macOS and are kept as the reason for this pick.
 
@@ -26,11 +26,11 @@ scripts/diagnose.sh     # read-only checks; add --network to confirm zero outbou
 
 `setup.sh` is safe to rerun. It never touches `~/.claude`. It links `claude-voice`, `voice-up`, `voice-down`, `voice-config` and `voice-mute` into `~/.local/bin`, plus `voice-tray` when a Qt binding is present.
 
-Disk use is about 2.5 GB of models, plus 3.3 GB for the server with the CUDA libraries or 1.2 GB without them.
+Disk use is about 2.5 GB of models, plus about 4.2 GB for the server with the CUDA libraries and ONNX Runtime GPU, or 1.2 GB without them.
 
 ## Speech recognition device
 
-`setup.sh` installs cuBLAS and cuDNN into the server's own environment when `nvidia-smi` sees a GPU. Nothing is installed system-wide. `voice-up` then picks the device at each start.
+`setup.sh` installs cuBLAS and cuDNN into the server's own environment when `nvidia-smi` sees a GPU. For Kokoro on the GPU it also installs ONNX Runtime GPU with the CUDA runtime, cuRAND and cuFFT. Nothing is installed system-wide. `voice-up` then picks the device at each start.
 
 | Device | Model | Median time per phrase | Phrases with every keyword |
 |---|---|---|---|
@@ -47,7 +47,30 @@ CLAUDE_VOICE_STT_MODEL=base.en voice-up           # any faster-whisper model; do
 CLAUDE_VOICE_STT_COMPUTE=int8_float16 voice-up    # any CTranslate2 compute type
 ```
 
-Run `CLAUDE_VOICE_STT_DEVICE=cpu scripts/setup.sh` on a GPU machine to skip the 2 GB of CUDA libraries.
+Run `CLAUDE_VOICE_STT_DEVICE=cpu CLAUDE_VOICE_TTS_DEVICE=cpu scripts/setup.sh` on a GPU machine to skip the CUDA libraries. With only one of the two set to `cpu`, the CUDA libraries still install for the other. So after `CLAUDE_VOICE_STT_DEVICE=cpu scripts/setup.sh` alone, the libraries that Kokoro needs also put speech recognition on the GPU at the next `voice-up`. Set `CLAUDE_VOICE_STT_DEVICE=cpu` when you run `voice-up` to keep it on the CPU. Auto mode then needs only 1300 MiB free to put Kokoro on the GPU.
+
+## Speech synthesis device
+
+On a GPU machine `setup.sh` also installs ONNX Runtime GPU 1.26.0 in place of the CPU build, so Kokoro can run on the GPU. It uses about 1.2 GB of VRAM, and about 3.1 GB together with the GPU speech recognition model.
+
+| Device | Median time per sentence | Real-time factor |
+|---|---|---|
+| NVIDIA GPU (`cuda`) | 0.32 s | 0.12 |
+| CPU (`cpu`) | 1.28 s | 0.50 |
+
+The numbers come from a 40-sentence Kokoro benchmark on the test machine. In the live server, the silence after a short first sentence such as "Found it." dropped from about 3.5 s on the CPU to 0.26 s on the GPU, which is Kokoro's own pause.
+
+The default, `auto`, picks the GPU when ONNX Runtime GPU is installed, `nvidia-smi` works, and GPU 0 has enough free memory at `voice-up`: 1300 MiB, or 3400 MiB when speech recognition is on the GPU too. Otherwise Kokoro runs on the CPU. The 3400 MiB figure is measured with the default GPU speech recognition model, `large-v3-turbo`. With another `sttModel`, set `ttsDevice` explicitly if auto picks the wrong device. When CUDA fails at load or during synthesis, Kokoro moves to the CPU for the rest of that voice session and leaves an empty `~/.cache/claude-voice/tts-cpu-fallback` file. `scripts/diagnose.sh` reports both. While a voice server runs, it reports that server's device and skips its own CUDA load probe, so it never competes for video memory. Run `voice-down` first to probe.
+
+```sh
+CLAUDE_VOICE_TTS_DEVICE=cpu voice-up              # force the CPU for one server start
+CLAUDE_VOICE_TTS_THREADS=4 voice-up               # CPU threads for Kokoro; the default is one per performance core
+voice-config set ttsDevice cpu                    # the same as a setting, from the next server start
+```
+
+`CLAUDE_VOICE_TTS_DEVICE` set to `cuda` or `cpu` restarts a running server that uses the other device. That drops voice for every Claude session using it. The `ttsDevice` setting never restarts a running server. It applies at the next server start.
+
+`setup.sh` also reads `ttsDevice`. Run `voice-config set ttsDevice cpu` before `scripts/setup.sh` to install the CPU build of ONNX Runtime instead of the GPU build. `CLAUDE_VOICE_TTS_DEVICE=cpu scripts/setup.sh` does the same for one run only, and the next plain `setup.sh` reinstalls the GPU build.
 
 ## Daily use
 
@@ -63,7 +86,7 @@ The status line at the bottom of the Claude session shows the voice state: liste
 
 To skip the browser, run `claude-voice --local`. `claude-voice --browser` uses the browser tab. Plain `claude-voice` reuses a running server's mode, or starts in browser mode. The `CLAUDE_VOICE_TRANSPORT=local|browser` variable does the same as the flags. In local mode, audio uses the desktop's default mic and speakers through PyAudio. There is no echo cancellation, so wear headphones. The mic is ignored while Claude speaks, so you cannot talk over it in this mode. When the last local `claude-voice` session exits, it stops the voice server so the mic does not stay live. Other local sessions keep voice until then.
 
-Switching modes, or changing the pause length, restarts the voice server. That drops voice for any other Claude session using it.
+Switching modes, changing the pause length, or forcing another speech synthesis device with `CLAUDE_VOICE_TTS_DEVICE`, restarts the voice server. That drops voice for any other Claude session using it.
 
 `CLAUDE_VOICE_STOP_SECS` sets how long a pause, in seconds, ends your turn. The default is 0.8 and the allowed range is 0.2 to 3. Raise it if Claude answers before you finish a sentence.
 
@@ -87,6 +110,7 @@ Bind `voice-mute` to a key to get a mute button. In KDE Plasma: System Settings,
 | `speed` | `1.0` | `0.5` to `2.0` | Next voice start |
 | `noiseSuppression` | `false` | `true` runs RNNoise on the mic before speech detection, in local and browser mode. It is off by default because live speech was misheard and cut short with it on in the macOS version. Try it in a noisy room. | Next voice start |
 | `sttModel` | `auto` | `auto` uses the default for the device, `large-v3-turbo` on the GPU and `small.en` on the CPU. Any other value is a faster-whisper model already downloaded, used on both devices. The server runs offline, so download a model before you select it. | Next server start |
+| `ttsDevice` | `auto` | `auto` puts Kokoro on the GPU when it has enough free memory, `cuda` forces the GPU, and `cpu` the CPU. `cuda` needs ONNX Runtime GPU from `setup.sh`. `CLAUDE_VOICE_TTS_DEVICE` wins over it. | Next server start |
 
 "Next voice start" means saying "goodbye" and then "let's talk". "Next server start" means `voice-down`, then `claude-voice`.
 

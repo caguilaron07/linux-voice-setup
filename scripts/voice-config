@@ -3,10 +3,11 @@
 # Usage:
 #   voice-config                  show the current settings
 #   voice-config voices           list the Kokoro voices
-#   voice-config set KEY VALUE    set voice, speed (0.5 to 2.0), sttModel, or noiseSuppression (true|false)
+#   voice-config set KEY VALUE    set voice, speed (0.5 to 2.0), sttModel, noiseSuppression (true|false),
+#                                 or ttsDevice (auto|cuda|cpu)
 #   voice-config reset            remove the file and go back to the defaults
 # voice, speed and noiseSuppression apply the next time voice starts (say "goodbye", then "let's talk").
-# sttModel applies the next time the voice server starts (voice-down, then claude-voice).
+# sttModel and ttsDevice apply the next time the voice server starts (voice-down, then claude-voice).
 # The voice server checks the file again at start and falls back to the default for any bad value.
 set -euo pipefail
 
@@ -18,7 +19,7 @@ voicesFile="$modelsDir/voices-v1.0.bin"
 case "${1:-show}" in
   show|voices|set) ;;
   reset) rm -f "$voiceConfigFile"; echo "Removed $voiceConfigFile; defaults apply at the next voice start."; exit 0 ;;
-  -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) echo "voice-config: unknown command: $1 (try --help)" >&2; exit 2 ;;
 esac
 [[ -x "$toolPython" ]] || { echo "voice-config: pipecat-ai-mcp-server not installed; run scripts/setup.sh" >&2; exit 1; }
@@ -26,6 +27,10 @@ esac
 if [[ "${1:-}" == "set" && "${2:-}" == "sttModel" && $# -eq 3 && "$3" != "auto" ]] && ! sttModelCached "$3"; then
   echo "voice-config: Whisper model '$3' is not downloaded; the server runs offline and cannot fetch it" >&2
   exit 1
+fi
+# The same check voice-up makes: the CUDA provider and every NVIDIA library it loads.
+if [[ "${1:-}" == "set" && "${2:-}" == "ttsDevice" && $# -eq 3 ]]; then
+  requireTtsGpuRuntime voice-config "$3" || exit 1
 fi
 
 # -I keeps the interpreter from importing anything from the current directory.
@@ -35,7 +40,7 @@ import json, os, sys
 configFile, voicesFile, sttModelCuda, sttModelCpu = sys.argv[1:5]
 args = sys.argv[5:] or ["show"]
 # "auto" leaves the speech recognition model to voice-up: one default per device.
-defaults = {"voice": "af_heart", "speed": 1.0, "sttModel": "auto", "noiseSuppression": False}
+defaults = {"voice": "af_heart", "speed": 1.0, "sttModel": "auto", "noiseSuppression": False, "ttsDevice": "auto"}
 
 def fail(message):
     print(f"voice-config: {message}", file=sys.stderr)
@@ -77,7 +82,11 @@ elif command == "show":
     for key, default in defaults.items():
         source = "set" if key in config else "default"
         value = config.get(key, default)
-        note = f"; {sttModelCuda} on the GPU, {sttModelCpu} on the CPU" if key == "sttModel" and value == "auto" else ""
+        note = ""
+        if key == "sttModel" and value == "auto":
+            note = f"; {sttModelCuda} on the GPU, {sttModelCpu} on the CPU"
+        elif key == "ttsDevice" and value == "auto":
+            note = "; cuda when ONNX Runtime GPU is installed and an NVIDIA GPU with enough free memory is present"
         print(f"{key:17} {json.dumps(value)}  ({source}{note})")
     unknown = sorted(set(config) - set(defaults))
     if unknown:
@@ -107,6 +116,11 @@ elif command == "set":
         value = raw.lower() == "true"
         if value and not noiseSuppressionAvailable():
             fail("RNNoise does not import in this install (it needs av below 17); rerun scripts/setup.sh")
+    elif key == "ttsDevice":
+        if raw not in ("auto", "cuda", "cpu"):
+            fail("ttsDevice must be auto, cuda or cpu")
+        value = raw  # the shell part of this script already checked the GPU runtime for cuda
+        applies = "Applies the next time the voice server starts: voice-down, then claude-voice."
     else:
         fail(f"unknown key {key!r}; keys: {', '.join(defaults)}")
     config = loadConfig()

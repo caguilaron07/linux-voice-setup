@@ -23,7 +23,7 @@ shellcheck scripts/*.sh scripts/claude-voice scripts/voice-up scripts/voice-down
   scripts/voice-config scripts/voice-mute scripts/voice-status-line scripts/hooks/*.sh
 
 scripts/setup.sh                 # idempotent install: pinned server, patches, models, command links
-scripts/diagnose.sh [--network]  # read-only PASS/WARN/FAIL checks; exit 0 when no FAIL
+scripts/diagnose.sh [--network]  # read-only PASS/WARN/FAIL/SKIP checks; exit 0 when no FAIL
 scripts/uninstall.sh --dry-run   # preview removal
 scripts/voice-config [voices|set KEY VALUE|reset]   # show or change ~/.config/claude-voice/voice.json
 scripts/voice-mute [toggle|on|off|status]           # mic mute flag
@@ -35,7 +35,7 @@ scripts/bench/stt_bench.py --engine faster-whisper --device cuda|cpu --model <na
 voice-up && ~/.local/share/uv/tools/pipecat-ai-mcp-server/bin/python -I scripts/smoke_test.py         # end-to-end, no mic or speakers
 ```
 
-`smoke_test.py` is the verification for any change to `voice-up`, `voice-down`, `patch-pipecat.sh` or the pins. It drives the MCP tools and a WebRTC session against the running server, and checks the flag files, the interrupt flag, mic mute and `stop()`. Run it once with the default device and once with `CLAUDE_VOICE_STT_DEVICE=cpu voice-up`. It covers the browser transport only. Nothing automated covers local audio.
+`smoke_test.py` is the verification for any change to `voice-up`, `voice-down`, `patch-pipecat.sh` or the pins. It drives the MCP tools and a WebRTC session against the running server, and checks the flag files, the interrupt flag, mic mute and `stop()`. Run it once with the default devices, once with `CLAUDE_VOICE_STT_DEVICE=cpu voice-up`, and once with `CLAUDE_VOICE_TTS_DEVICE=cpu voice-up`. When the server runs Kokoro on `cuda`, it also checks that Kokoro did not fall back to the CPU. It covers the browser transport only. Nothing automated covers local audio.
 
 `scripts/test_patch_pipecat.py` runs the patcher against pristine sources from the pinned wheels (`pipecat-ai-mcp-server==0.0.12`, `pipecat-ai==0.0.101`). It downloads them with `pip download`, or reads them from `PIPECAT_WHEEL_DIR`, and skips when neither works. A skip means the patcher was not tested, so CI sets `CLAUDE_VOICE_REQUIRE_WHEELS=1`, which turns the skip into a failure.
 
@@ -73,7 +73,7 @@ Local audio captures the room mic until the server stops. Each local `claude-voi
 
 `voice-up` starts `pipecat-mcp-server` in the background. The MCP endpoint is streamable HTTP on `localhost:9090`. In browser mode the server spawns a child process that serves audio on `localhost:7860` once Claude calls `start()`. A leftover child from an earlier server keeps 7860 and breaks every new `start()`, so `voice-up` checks that the 7860 listener's parent is the 9090 listener and restarts through `voice-down` otherwise.
 
-Transport and pause length (`CLAUDE_VOICE_STOP_SECS`, default 0.8, range 0.2 to 3) are fixed at server start. `voice-up` records them in `~/.cache/claude-voice/transport` and restarts the server when either variable is set to a different value. A restart drops voice for every Claude session on that server. When the file is missing, `voice-up` reads both values from `/proc/<pid>/environ`.
+Transport and pause length (`CLAUDE_VOICE_STOP_SECS`, default 0.8, range 0.2 to 3) are fixed at server start. `voice-up` records them in `~/.cache/claude-voice/transport` and restarts the server when either variable is set to a different value. A restart drops voice for every Claude session on that server. When the file is missing, `voice-up` reads both values from `/proc/<pid>/environ`. The speech synthesis device is not in that file, because other scripts read its format. `voice-up` reads it from `/proc/<pid>/environ` with `serverTtsDevice`, and restarts the server when `CLAUDE_VOICE_TTS_DEVICE` forces `cuda` or `cpu` and the server runs the other one. The `ttsDevice` voice setting never restarts a running server.
 
 `voice-down` kills by process pattern, PID file and port, then escalates to `kill -9`. It only kills processes running from the tool's virtualenv, so another program on 9090 or 7860, or a process that reused a stale PID, is left alone. The server forces the `spawn` start method, so the audio child's command line is `python -c from multiprocessing.spawn ...`, and the pattern matches that. `voice-status-line` and `voice-tray` treat the PID file the same way: it counts only while `/proc/<pid>/cmdline` names the tool.
 
@@ -96,8 +96,9 @@ The patched server, the hook, the status line, `voice-mute` and the tray icon ta
 | `voice-session` | `voice-pending.sh` | Session ID that last called `start()` (the one file with content) |
 | `active`, `listening`, `speaking` | server | Voice is on, `listen()` is waiting, Claude's voice is playing |
 | `muted` | `voice-mute`, `voice-tray` | Server replaces mic audio with silence |
+| `tts-cpu-fallback` | server | Kokoro asked for CUDA and runs on the CPU |
 
-`voice-down` removes all of them except `muted` and `sessions/`. Mute persists across restarts on purpose.
+`voice-down` removes all of them except `muted` and `sessions/`. Mute persists across restarts on purpose. `voice-up` also deletes a leftover `tts-cpu-fallback`, and the patched server removes it when Kokoro loads on the device it asked for.
 
 ### Mid-task interrupt and privacy mode
 
@@ -113,23 +114,25 @@ Privacy mode is prompt-driven (`configs/prompts/pipecat.md`): Claude calls `stop
 
 `voice-status-line` and `voice-tray` show the same states in the same order: off, voice not started, speaking, muted, listening, working. The order is written twice, in the shell script and in `voiceState()` in `voice-tray`, and the two must stay in step. `voice-tray` is a single-file Qt app for the system `python3` with PySide6 or PyQt6. It is read-only apart from the mute toggle. `--self-test` runs its state table and `--print-state` prints the current state for `diagnose.sh`. `setup.sh` links it only when `--self-test` passes.
 
-### Speech recognition device and model
+### Speech recognition and synthesis devices
 
-`scripts/voice-common.sh` is sourced by `setup.sh`, `voice-up`, `voice-config` and `diagnose.sh`. It holds the shared paths, the default faster-whisper model per device, and the device choice. `setup.sh` adds the cuBLAS and cuDNN wheels to the tool environment when `nvidia-smi` works. `voice-up` then resolves `cuda` or `cpu`, puts the wheel directories on `LD_LIBRARY_PATH`, and exports `CLAUDE_VOICE_STT_DEVICE`, `CLAUDE_VOICE_STT_MODEL` and `CLAUDE_VOICE_STT_COMPUTE`. The patched server reads those three. `scripts/bench/stt_bench.py` repeats the tool path and library lookup in Python. `uninstall.sh` lists the Hugging Face repos behind the two default model names.
+`scripts/voice-common.sh` is sourced by `setup.sh`, `voice-up`, `voice-config` and `diagnose.sh`. It holds the shared paths, the default faster-whisper model per device, and the device choice. `setup.sh` adds the NVIDIA wheels to the tool environment when `nvidia-smi` works: cuBLAS and cuDNN for Whisper, plus the CUDA runtime, cuRAND and cuFFT, pinned, only when Kokoro may use the GPU. `voice-up` then resolves `cuda` or `cpu`, puts the wheel directories on `LD_LIBRARY_PATH`, and exports `CLAUDE_VOICE_STT_DEVICE`, `CLAUDE_VOICE_STT_MODEL` and `CLAUDE_VOICE_STT_COMPUTE`. The patched server reads those three. `scripts/bench/stt_bench.py` repeats the tool path in Python and looks up only the cuBLAS and cuDNN dirs, which are all that faster-whisper needs. `uninstall.sh` lists the Hugging Face repos behind the two default model names.
 
 The model comes from `sttModelFor`: `CLAUDE_VOICE_STT_MODEL` first, then the `sttModel` voice setting, then the device default. `voice-up` falls back to the default when a model from the voice settings is not downloaded, because the server runs offline.
+
+Kokoro has its own device. `ttsDevice` in `voice-common.sh` takes `CLAUDE_VOICE_TTS_DEVICE` (`cuda` or `cpu`) first, then the `ttsDevice` voice setting, then `auto`. `auto` gives `cuda` only when `ttsGpuRuntime` finds the ONNX Runtime CUDA provider and its NVIDIA lib dirs, `nvidia-smi` works, and GPU 0 has `ttsVramMiB` (1300) free, plus `sttVramMiB` (2100) when speech recognition is on `cuda`. Both values come from live measurements on the RTX 3050 Ti, recorded in `docs/notes.md`. `sttVramMiB` is for the default model, `large-v3-turbo` float16, so another `sttModel` may need `ttsDevice` set explicitly. `voice-up` also exports `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so CUDA device 0 is the GPU 0 that `nvidia-smi -i 0` measured. `voice-up` exports the resolved `CLAUDE_VOICE_TTS_DEVICE`, and puts the NVIDIA wheel dirs (`cudaLibPath` globs `nvidia/*/lib`) on `LD_LIBRARY_PATH` when either device is `cuda`. Without the full set, ONNX Runtime falls back to the CPU without an error. The patched server treats an unset or invalid value as `cpu`. `ttsDevice` applies at the next server start, like `sttModel`. `setup.sh` reads `ttsDeviceSetting` too, and installs ONNX Runtime GPU unless it says `cpu`.
 
 The linked commands in `~/.local/bin` are symlinks, so scripts that need a sibling file resolve their own path with `readlink -f`.
 
 ### Voice settings
 
-`scripts/voice-config` edits `voice.json` with four keys: `voice`, `speed`, `noiseSuppression` and `sttModel`. The patched server reads the first three on every `start()` and falls back to the default for any bad value, so a typo never blocks voice. Their defaults are duplicated in `voice-config` and in the `voiceConfigCode` block of `patch-pipecat.sh`, and they must match. `sttModel` is different: `voice-up` reads it, so it applies at the next server start.
+`scripts/voice-config` edits `voice.json` with five keys: `voice`, `speed`, `noiseSuppression`, `sttModel` and `ttsDevice`. The patched server reads the first three on every `start()` and falls back to the default for any bad value, so a typo never blocks voice. Their defaults are duplicated in `voice-config` and in the `voiceConfigCode` block of `patch-pipecat.sh`, and they must match. `sttModel` and `ttsDevice` are different: `voice-up` reads them, so they apply at the next server start, and `test_server_defaults_match_voice_config` skips them.
 
 `noiseSuppression` is off by default. RNNoise loads with `av<17`, but live speech was misheard and cut short with it on in the macOS version.
 
 ### Pins and patches
 
-Upstream is inactive, and its dependency floors are uncapped, so a fresh resolve breaks. The pins live in three places that must stay in sync: the `pins` array in `scripts/setup.sh`, the version checks in `scripts/diagnose.sh`, and the table in `VERSIONS.md`. `setup.sh` also checks installed versions to decide whether to reinstall. The `uv` script header of `scripts/hooks/kokoro_say.py` repeats the `onnxruntime<1.29` pin. `scripts/test_patch_pipecat.py` repeats the server and `pipecat-ai` versions in `wheelPins`.
+Upstream is inactive, and its dependency floors are uncapped, so a fresh resolve breaks. The pins live in three places that must stay in sync: the `pins` array in `scripts/setup.sh`, the version checks in `scripts/diagnose.sh`, and the table in `VERSIONS.md`. `setup.sh` also checks installed versions to decide whether to reinstall. GPU installs replace `onnxruntime<1.29` with `onnxruntime-gpu==1.26.0`, the last CUDA 12 build, and pass `--excludes onnxruntime` to `uv`, because the two packages write the same files. Exactly one of them must be installed, and `setup.sh` and `diagnose.sh` check that. The `uv` script header of `scripts/hooks/kokoro_say.py` repeats the `onnxruntime<1.29` pin. `scripts/test_patch_pipecat.py` repeats the server and `pipecat-ai` versions in `wheelPins`.
 
 `scripts/patch-pipecat.sh` edits four installed site-packages files by exact string replacement: `pipecat/runner/run.py`, and `agent.py`, `agent_ipc.py` and `processors/kokoro_tts.py` in `pipecat_mcp_server`. Its header lists the patches. The `patches` list in the embedded Python is ordered, and each entry applies to the result of the previous one, so several entries use an earlier patch's output as their anchor. Reordering or rewording one can break the ones after it. A later patch may add lines before or after an earlier patch's text, but it must never change that text, or the earlier patch stops being recognized.
 
@@ -141,7 +144,7 @@ The patcher checks every target before writing any file, so a version change nev
 
 ### Privacy invariants
 
-`diagnose.sh` enforces these, and changes must preserve them: both ports bind to loopback only, there are no outbound connections (STUN patch, `HF_HUB_OFFLINE=1`, and the `onnxruntime<1.29` pin carried over from macOS), and no audio or transcripts persist by default. Server output goes to `/dev/null` unless `CLAUDE_VOICE_DEBUG=1`. Flag files stay empty (`voice-session` holds only a session ID), queued speech stays in server memory, and `~/.cache/claude-voice` is mode 700. In local mode the mic must stop when the last session exits.
+`diagnose.sh` enforces these, and changes must preserve them: both ports bind to loopback only, there are no outbound connections (STUN patch, `HF_HUB_OFFLINE=1`, and ONNX Runtime below 1.29, a pin carried over from macOS; `--network` checks the CPU provider, plus the CUDA provider when Kokoro runs on it and no voice server is running), and no audio or transcripts persist by default. Server output goes to `/dev/null` unless `CLAUDE_VOICE_DEBUG=1`. Flag files stay empty (`voice-session` holds only a session ID), queued speech stays in server memory, and `~/.cache/claude-voice` is mode 700. In local mode the mic must stop when the last session exits.
 
 ### TTS Stop hook (fallback path)
 

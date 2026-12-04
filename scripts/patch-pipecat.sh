@@ -22,6 +22,10 @@
 #     is on, while listen() waits, and while Claude's voice plays, so the terminal status line
 #     (scripts/voice-status-line) and the tray icon (scripts/voice-tray) can show them. The flags are
 #     cleared on stop(), when the browser disconnects, and when a new start() begins.
+# 12. TTS device: Kokoro runs on CLAUDE_VOICE_TTS_DEVICE (cuda or cpu; voice-up resolves it) with explicit
+#     ONNX Runtime providers, never TensorRT. On cuda it warms up once, and a CUDA failure at load or during
+#     synthesis moves Kokoro to the CPU and leaves an empty ~/.cache/claude-voice/tts-cpu-fallback flag.
+#     CPU threads default to one per performance core (CLAUDE_VOICE_TTS_THREADS overrides).
 # Every target is checked before any file is written, so a Pipecat version change never leaves a
 # half-patched install. Rerun after any `uv tool install --reinstall pipecat-ai-mcp-server`.
 set -euo pipefail
@@ -167,6 +171,150 @@ def lvsVoiceConfig():
     else:
         logger.warning(f"voice config: noiseSuppression must be true or false, got {noise!r}")
     return config
+
+'''
+ttsDeviceHead = "# linux-voice-setup patch: TTS device. Kokoro runs on CLAUDE_VOICE_TTS_DEVICE (cuda|cpu, set by voice-up).\n"
+ttsDeviceAnchor = "class KokoroTTSService(TTSService):\n"
+ttsDeviceCode = ttsDeviceHead + '''# Any other value means cpu. The session is built here with explicit providers, never TensorRT. On cuda, a
+# CUDA failure at load or during synthesis moves Kokoro to the CPU for the rest of the session and leaves an
+# empty ~/.cache/claude-voice/tts-cpu-fallback flag file. CLAUDE_VOICE_TTS_THREADS sets the CPU threads.
+import threading
+
+
+def lvsCpuList(text):
+    """Parse a sysfs CPU list such as 0-5,12 into a set of CPU numbers."""
+    cpus = set()
+    for part in text.strip().split(","):
+        if "-" in part:
+            first, last = part.split("-")
+            cpus.update(range(int(first), int(last) + 1))
+        elif part:
+            cpus.add(int(part))
+    return cpus
+
+
+def lvsTtsThreads(sysfsRoot="/sys"):
+    """ONNX Runtime CPU threads: CLAUDE_VOICE_TTS_THREADS, else one per physical performance core; 0 lets it choose."""
+    value = os.environ.get("CLAUDE_VOICE_TTS_THREADS")
+    if value is not None:
+        # isascii(): str.isdigit() also accepts digits such as "²" that int() rejects.
+        if value.strip().isascii() and value.strip().isdigit() and int(value) >= 1:
+            return int(value)
+        logger.warning(f"TTS device: CLAUDE_VOICE_TTS_THREADS must be a whole number of 1 or more, got {value!r}")
+    try:
+        cpus = set(os.sched_getaffinity(0))
+        pCorePath = os.path.join(sysfsRoot, "devices/cpu_core/cpus")
+        if os.path.exists(pCorePath):
+            with open(pCorePath) as f:
+                pCores = cpus & lvsCpuList(f.read())
+            # On a hybrid CPU only the performance cores count, unless this process may use none of them.
+            cpus = pCores or cpus
+        cores = set()
+        for cpu in cpus:
+            topology = os.path.join(sysfsRoot, f"devices/system/cpu/cpu{cpu}/topology")
+            with open(os.path.join(topology, "physical_package_id")) as f:
+                package = f.read().strip()
+            with open(os.path.join(topology, "core_id")) as f:
+                cores.add((package, f.read().strip()))
+        return len(cores)
+    except (OSError, ValueError, AttributeError):
+        return 0
+
+
+def lvsTtsFlag(on):
+    """Create or remove the empty ~/.cache/claude-voice/tts-cpu-fallback flag file; errors are ignored."""
+    path = os.path.expanduser("~/.cache/claude-voice/tts-cpu-fallback")
+    try:
+        if on:
+            open(path, "a").close()
+        else:
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def lvsTtsSession(modelPath, device):
+    """Build the Kokoro ONNX Runtime session; return it and the device it really runs on."""
+    import onnxruntime as rt
+
+    options = rt.SessionOptions()
+    options.log_severity_level = 3
+    options.intra_op_num_threads = lvsTtsThreads()
+    if device == "cuda":
+        providers = [("CUDAExecutionProvider", {"device_id": 0}), "CPUExecutionProvider"]
+    else:
+        providers = ["CPUExecutionProvider"]
+    session = rt.InferenceSession(modelPath, sess_options=options, providers=providers)
+    return session, "cuda" if session.get_providers()[0] == "CUDAExecutionProvider" else "cpu"
+
+
+class LvsTtsSession:
+    """Kokoro's session. On cuda, a failed run() is retried on a CPU session, which then stays in use. The CPU
+    session is built once and kept, so a retry that fails too does not build another one next time."""
+
+    def __init__(self, modelPath, device):
+        self._lvsModelPath = modelPath
+        self._lvsCpuSession = None
+        self._lvsLock = threading.Lock()
+        try:
+            self._lvsSession, self.lvsDevice = lvsTtsSession(modelPath, device)
+        except Exception as e:
+            if device != "cuda":
+                raise
+            logger.warning(f"TTS device: CUDA session failed ({e}); trying the CPU")
+            self._lvsSession, self.lvsDevice = lvsTtsSession(modelPath, "cpu")
+        if device == "cuda" and self.lvsDevice != "cuda":
+            logger.warning("TTS device: CUDA did not load, so Kokoro runs on the CPU")
+            lvsTtsFlag(True)
+        else:
+            lvsTtsFlag(False)
+
+    def __getattr__(self, name):
+        # Everything else, such as _model_path, get_inputs and get_outputs, comes from the inner session.
+        if name.startswith("_lvs"):
+            raise AttributeError(name)
+        return getattr(self._lvsSession, name)
+
+    def run(self, outputNames, inputFeed, runOptions=None):
+        try:
+            return self._lvsSession.run(outputNames, inputFeed, runOptions)
+        except Exception as e:
+            if self.lvsDevice != "cuda":
+                raise
+            # One thread at a time builds and switches to the CPU session; the others then find it ready.
+            with self._lvsLock:
+                if self.lvsDevice != "cuda":
+                    return self._lvsSession.run(outputNames, inputFeed, runOptions)
+                cudaSession = self._lvsSession
+                try:
+                    if self._lvsCpuSession is None:
+                        self._lvsCpuSession = lvsTtsSession(self._lvsModelPath, "cpu")[0]
+                    self._lvsSession, self.lvsDevice = self._lvsCpuSession, "cpu"
+                    result = self._lvsSession.run(outputNames, inputFeed, runOptions)
+                except Exception:
+                    # The CPU failed too, so the error is not about the device: keep CUDA and fail as upstream does.
+                    self._lvsSession, self.lvsDevice = cudaSession, "cuda"
+                    raise
+                logger.warning(f"TTS device: CUDA failed during synthesis ({e}); Kokoro now runs on the CPU")
+                lvsTtsFlag(True)
+                return result
+
+
+def lvsKokoro(modelPath, voicesPath, voiceId):
+    """Kokoro on CLAUDE_VOICE_TTS_DEVICE. On cuda, one warm-up synthesis absorbs the first-call cost and moves
+    Kokoro to the CPU before the first real sentence if CUDA cannot run the model."""
+    device = "cuda" if os.environ.get("CLAUDE_VOICE_TTS_DEVICE") == "cuda" else "cpu"
+    session = LvsTtsSession(modelPath, device)
+    kokoro = Kokoro.from_session(session, voicesPath)
+    if session.lvsDevice == "cuda":
+        try:
+            voices = kokoro.get_voices()
+            kokoro.create("Ready.", voice=voiceId if voiceId in voices else voices[0], lang="en-us", speed=1.0)
+        except Exception as e:
+            logger.warning(f"TTS device: warm-up failed: {e}")
+    logger.info(f"TTS on {session.lvsDevice}")
+    return kokoro
+
 
 '''
 
@@ -341,6 +489,10 @@ patches = [
      "                lvsSetState(\"speaking\", False)\n"
      "                lvsSetState(\"pending\", False)\n"
      "                lvsSetState(\"active\", False)\n"),
+    ("tts device", kokoroPath, ttsDeviceAnchor, ttsDeviceCode + ttsDeviceAnchor, ttsDeviceHead),
+    ("tts session", kokoroPath,
+     "        self._kokoro = Kokoro(str(model), str(voices))\n",
+     "        self._kokoro = lvsKokoro(str(model), str(voices), voice_id)  # linux-voice-setup patch: TTS session\n"),
 ]
 
 texts = {p: p.read_text() for p in {runPath, agentPath, ipcPath, kokoroPath}}
