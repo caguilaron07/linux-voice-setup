@@ -1,6 +1,6 @@
 # Tested versions
 
-Tested on 2026-12-03 (America/Chicago).
+Tested on 2026-12-03 (America/Chicago). The ONNX Runtime GPU and extra NVIDIA rows, and the speech synthesis benchmark, were tested on 2026-12-04.
 
 ## Machine
 
@@ -22,12 +22,17 @@ Tested on 2026-12-03 (America/Chicago).
 | Python (uv-managed) | 3.12.13 | kokoro-onnx requires <3.14 |
 | pipecat-ai | 0.0.101 | `<0.0.102`: the run_tts signature change breaks the bundled Kokoro service |
 | mcp | 1.30.0 | `<2`: 2.x removed `mcp.server.fastmcp` |
-| onnxruntime | 1.28.0 | `<1.29`: 1.29+ sent telemetry on macOS. Kept so Linux runs the version the network check passed on. |
+| onnxruntime | 1.28.0 | CPU installs only; `<1.29`: 1.29+ sent telemetry on macOS. Kept so Linux runs the version the network check passed on. |
+| onnxruntime-gpu | 1.26.0 | GPU installs, `==1.26.0`: last PyPI build for CUDA 12 / cuDNN 9, shared with ctranslate2. 1.27+ are CUDA 13 and their cuDNN wheel collides with nvidia-cudnn-cu12. Replaces onnxruntime (`uv --excludes`). |
 | kokoro-onnx | 0.6.1 | |
 | faster-whisper | 1.1.1 | |
 | ctranslate2 | 4.9.1 | needs CUDA 12 cuBLAS and cuDNN 9 for the GPU |
 | nvidia-cublas-cu12 | 12.9.3.13 | GPU only (not pinned) |
 | nvidia-cudnn-cu12 | 9.28.1.4 | GPU only, `>=9,<10`: ctranslate2 4.x loads `libcudnn.so.9` |
+| nvidia-cuda-runtime-cu12 | 12.9.79 | GPU only (not pinned) |
+| nvidia-curand-cu12 | 10.3.10.19 | GPU only (not pinned) |
+| nvidia-cufft-cu12 | 11.4.1.4 | GPU only (not pinned) |
+| nvidia-nvjitlink-cu12 | 12.9.86 | GPU only, through cuFFT (not pinned) |
 | aiortc | 1.17.2 | |
 | av | 16.1.0 | `<17`: pyrnnoise imports `av.option`, which av 17 removed; without it RNNoise noise suppression cannot load |
 | pyaudio | 0.2.14 | optional, `==0.2.14`: local audio transport (`--local`); builds from source, so the tested version is pinned |
@@ -54,6 +59,17 @@ The `av`, `pyaudio` and PortAudio rows come from a second install in a scratch h
 | `Systran/faster-distil-whisper-large-v3` | cpu, int8 | 16/30 | 0.757 | 5.445 |
 
 The macOS result files in `results/stt/` used `say` voices as input, so they are not comparable with these.
+
+## Speech synthesis benchmark
+
+Kokoro `kokoro-v1.0.onnx`, 40 distinct sentences synthesized once in order, warm session, on the machine above with a load average below 1.
+
+| Device | Median seconds per sentence | Real-time factor |
+|---|---|---|
+| cuda (onnxruntime-gpu 1.26.0) | 0.32 | 0.12 |
+| cpu | 1.28 | 0.50 |
+
+In the live server, Kokoro alone peaked at 1184 MiB of VRAM, and Kokoro with `large-v3-turbo` at 3130 MiB. The live sentence-gap timings are in `docs/notes.md`.
 
 ## Trialed on macOS and removed
 
