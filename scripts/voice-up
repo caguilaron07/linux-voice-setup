@@ -3,12 +3,16 @@
 # MCP: localhost:9090. Browser audio: localhost:7860 (opens after Claude calls start()).
 # CLAUDE_VOICE_TRANSPORT=local uses the default mic and speakers instead of the browser (wear headphones).
 # CLAUDE_VOICE_STOP_SECS (default 0.8) is the silence, in seconds, that ends a spoken turn.
-# A running server is reused unless CLAUDE_VOICE_TRANSPORT or CLAUDE_VOICE_STOP_SECS asks for something else,
-# or setup.sh patched the server code after it started. A restart keeps the setting that was not given.
+# A running server is reused unless CLAUDE_VOICE_TRANSPORT, CLAUDE_VOICE_STOP_SECS or CLAUDE_VOICE_TTS_DEVICE
+# asks for something else, or setup.sh patched the server code after it started. A restart keeps the settings
+# that were not given.
 # Server output (which includes transcripts at DEBUG level) goes to /dev/null unless CLAUDE_VOICE_DEBUG=1,
 # in which case it goes to ~/.cache/claude-voice/pipecat.log. Delete that file after debugging.
 # Speech recognition runs on the NVIDIA GPU when setup.sh installed the CUDA libraries, otherwise on the CPU.
 # Override with CLAUDE_VOICE_STT_DEVICE=cuda|cpu, CLAUDE_VOICE_STT_MODEL and CLAUDE_VOICE_STT_COMPUTE.
+# Kokoro speech synthesis runs on the GPU when setup.sh installed ONNX Runtime GPU and the GPU has enough free
+# memory. Override with CLAUDE_VOICE_TTS_DEVICE=cuda|cpu or the ttsDevice voice setting, and set the CPU thread
+# count with CLAUDE_VOICE_TTS_THREADS.
 set -euo pipefail
 scriptDir="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=scripts/voice-common.sh
@@ -66,27 +70,35 @@ if [[ -n "$serverPid" ]]; then
     echo "$runTransport ${runStopSecs:-$defaultStopSecs}" >"$stateDir/transport"
   fi
   runStopSecs="${runStopSecs:-$defaultStopSecs}"
+  # The speech synthesis device is not in the transport file, which other scripts read; the environment has it.
+  runTtsDev="$(serverTtsDevice "$serverPid" || true)"
   adoptRunningSettings "$runTransport" "$runStopSecs"
   needRestart=0
   if runningSettingsDiffer "$runTransport" "$runStopSecs"; then
+    needRestart=1
+  elif ttsDeviceChangeAsked "$runTtsDev"; then
+    # Refuse before stopping a working server that could not be replaced.
+    [[ "$CLAUDE_VOICE_TTS_DEVICE" == "cuda" ]] && ! ttsGpuRuntime && { echo "voice-up: CLAUDE_VOICE_TTS_DEVICE=cuda but the GPU speech runtime is not installed; run scripts/setup.sh" >&2; exit 1; }
+    echo "voice-up: the voice server runs speech synthesis on ${runTtsDev:-an unknown device}, not $CLAUDE_VOICE_TTS_DEVICE" >&2
     needRestart=1
   elif serverOlderThanCode "$serverPid"; then
     echo "voice-up: the voice server predates the installed patches; restarting it to load them" >&2
     needRestart=1
   fi
   if [[ $needRestart == 1 ]]; then
-    echo "voice-up: restarting the voice server for $transport audio, ${stopSecs}s pause" >&2
+    echo "voice-up: restarting the voice server for $transport audio, ${stopSecs}s pause; this drops voice for every Claude session using it" >&2
     "$scriptDir/voice-down" >/dev/null
     serverPid=""
   else
-    echo "voice-up: already running on localhost:9090 ($runTransport audio, ${runStopSecs}s pause)"
+    echo "voice-up: already running on localhost:9090 ($runTransport audio, ${runStopSecs}s pause, speech synthesis on ${runTtsDev:-an unknown device})"
     exit 0
   fi
 fi
 command -v pipecat-mcp-server >/dev/null || { echo "voice-up: pipecat-mcp-server not installed; run scripts/setup.sh" >&2; exit 1; }
 logTarget=/dev/null
 [[ "${CLAUDE_VOICE_DEBUG:-0}" == "1" ]] && logTarget="$stateDir/pipecat.log"
-rm -f "$stateDir/pending"
+# A server that crashed left these behind; the new one sets them again when needed.
+rm -f "$stateDir/pending" "$stateDir/tts-cpu-fallback"
 # Drop session entries left by sessions that never ran their exit trap.
 otherLocalSessions 0 || true
 device="$(sttDevice)"
@@ -101,20 +113,31 @@ if [[ -z "${CLAUDE_VOICE_STT_MODEL:-}" && "$model" != "$(sttDefaultModel "$devic
   echo "voice-up: warning: sttModel $model from the voice settings is not downloaded; using $(sttDefaultModel "$device")" >&2
   model="$(sttDefaultModel "$device")"
 fi
+# Any old server has stopped by now, so free video memory is measured without it.
+ttsDev="$(ttsDevice "$device")"
+if [[ "$ttsDev" == "cuda" ]] && ! ttsGpuRuntime; then
+  [[ "${CLAUDE_VOICE_TTS_DEVICE:-}" == "cuda" ]] && { echo "voice-up: CLAUDE_VOICE_TTS_DEVICE=cuda but the GPU speech runtime is not installed; run scripts/setup.sh" >&2; exit 1; }
+  echo "voice-up: warning: ttsDevice cuda from the voice settings needs scripts/setup.sh; using the CPU" >&2
+  ttsDev=cpu
+fi
+if [[ "$ttsDev" == "cuda" && -z "$libPath" ]]; then libPath="$(cudaLibPath)"; fi
 # Models are pre-downloaded by setup; stop Hugging Face hub calls and opt out of any telemetry.
-# The patched server reads the CLAUDE_VOICE_* values (scripts/patch-pipecat.sh).
+# The patched server reads the CLAUDE_VOICE_* values (scripts/patch-pipecat.sh). CUDA_DEVICE_ORDER=PCI_BUS_ID
+# numbers GPUs as nvidia-smi does, so CUDA device 0 is the GPU 0 whose free memory ttsVramFits measured.
 CLAUDE_VOICE_TRANSPORT="$transport" CLAUDE_VOICE_STOP_SECS="$stopSecs" \
   HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
   CLAUDE_VOICE_STT_DEVICE="$device" \
   CLAUDE_VOICE_STT_MODEL="$model" \
   CLAUDE_VOICE_STT_COMPUTE="$(sttComputeType "$device")" \
+  CLAUDE_VOICE_TTS_DEVICE="$ttsDev" \
+  CUDA_DEVICE_ORDER=PCI_BUS_ID \
   LD_LIBRARY_PATH="${libPath}${libPath:+${LD_LIBRARY_PATH:+:}}${LD_LIBRARY_PATH:-}" \
   nohup pipecat-mcp-server >"$logTarget" 2>&1 &
 echo $! >"$stateDir/pipecat.pid"
 for _ in $(seq 1 40); do
   if lsof -nP -iTCP:9090 -sTCP:LISTEN >/dev/null 2>&1; then
     echo "$transport $stopSecs" >"$stateDir/transport"
-    echo "voice-up: running (pid $(cat "$stateDir/pipecat.pid"), $transport audio, ${stopSecs}s pause, speech recognition on $device)"
+    echo "voice-up: running (pid $(cat "$stateDir/pipecat.pid"), $transport audio, ${stopSecs}s pause, speech recognition on $device, speech synthesis on $ttsDev)"
     exit 0
   fi
   sleep 0.25

@@ -4,8 +4,9 @@
 #
 # Installs:
 #   - pipecat-ai-mcp-server 0.0.12 as a uv tool on Python 3.12, with pins that keep it working and private
-#   - cuBLAS and cuDNN wheels (about 2 GB) when an NVIDIA GPU is present, so speech recognition runs on it.
-#     CLAUDE_VOICE_STT_DEVICE=cpu skips them.
+#   - CUDA wheels (about 3 GB) when an NVIDIA GPU is present, so speech recognition and speech synthesis run on it.
+#     CLAUDE_VOICE_STT_DEVICE=cpu with CLAUDE_VOICE_TTS_DEVICE=cpu (or the ttsDevice cpu setting) skips them.
+#     The TTS setting alone skips only ONNX Runtime GPU.
 #   - PyAudio, for local audio (claude-voice --local), when the PortAudio headers and a C compiler are present.
 #     CLAUDE_VOICE_LOCAL_AUDIO=0 skips it.
 #   - local patches (scripts/patch-pipecat.sh)
@@ -25,14 +26,23 @@ pipecatServerVersion="0.0.12"
 pins=(
   "mcp<2"               # mcp 2.x removed mcp.server.fastmcp; the server crashes on import
   "pipecat-ai<0.0.102"  # 0.0.102 changed run_tts(text, context_id); the bundled Kokoro service breaks
-  "onnxruntime<1.29"    # 1.29+ sent telemetry on macOS; kept so Linux runs the version diagnose.sh --network checked
   "av<17"               # pyrnnoise's audiolab imports av.option, gone in av 17; without it RNNoise noise suppression cannot load
 )
 # CTranslate2 4.x needs CUDA 12 cuBLAS and cuDNN 9 at run time. voice-up puts them on LD_LIBRARY_PATH.
 cudaPins=(
   "nvidia-cublas-cu12"
   "nvidia-cudnn-cu12>=9,<10"
+  # The ONNX Runtime CUDA provider also needs these. Its extras pull them in; listing them keeps the CUDA set here.
+  "nvidia-cuda-runtime-cu12"
+  "nvidia-curand-cu12"
+  "nvidia-cufft-cu12"
 )
+# CPU ONNX Runtime, used when speech synthesis stays on the CPU.
+ortCpuPin="onnxruntime<1.29"  # 1.29+ sent telemetry on macOS; kept so Linux runs the version diagnose.sh --network checked
+# Kokoro on the GPU. 1.26.0 is the last PyPI build for CUDA 12 and cuDNN 9, which ctranslate2 also loads.
+# 1.27+ are CUDA 13; their cuDNN wheel overwrites nvidia/cudnn/lib and breaks both. Below the 1.29 telemetry pin.
+ortGpuVersion="1.26.0"
+ttsGpuPins=("onnxruntime-gpu[cuda,cudnn]==$ortGpuVersion")
 # Local audio transport. PyAudio has no Linux wheel, so it builds from source against PortAudio.
 localAudioPins=(
   "pyaudio==0.2.14"
@@ -64,6 +74,9 @@ mkdir -p "$binDir" "$modelsDir"
 
 wantCuda=0
 if [[ "${CLAUDE_VOICE_STT_DEVICE:-auto}" != "cpu" ]] && hasNvidiaGpu; then wantCuda=1; fi
+# The free-memory check is left to voice-up: installing is cheap, and free memory changes between runs.
+wantTtsGpu=0
+if [[ "$(ttsDeviceSetting)" != "cpu" ]] && hasNvidiaGpu; then wantTtsGpu=1; wantCuda=1; fi
 wantLocalAudio=0
 # A PyAudio build that failed is not retried on every run: each try costs a second full install.
 # CLAUDE_VOICE_LOCAL_AUDIO=1 asks for one more try.
@@ -84,12 +97,21 @@ installedVersion() {
 
 needsInstall=0
 [[ "$(installedVersion pipecat-ai-mcp-server || true)" == "$pipecatServerVersion" ]] || needsInstall=1
-ortVersion="$(installedVersion onnxruntime || echo 0)"
-[[ "$(printf '%s\n1.29\n' "$ortVersion" | sort -V | head -1)" != "1.29" ]] || needsInstall=1
+# The CPU and GPU ONNX Runtime packages write the same files, so exactly one of them must be installed.
+ortCpu="$(installedVersion onnxruntime || true)"
+ortGpu="$(installedVersion onnxruntime-gpu || true)"
+if [[ $wantTtsGpu == 1 ]]; then
+  [[ -z "$ortCpu" && "$ortGpu" == "$ortGpuVersion" ]] || needsInstall=1
+else
+  [[ -z "$ortGpu" && -n "$ortCpu" && "$(printf '%s\n1.29\n' "$ortCpu" | sort -V | head -1)" != "1.29" ]] || needsInstall=1
+fi
 [[ "$(installedVersion pipecat-ai || true)" == "0.0.101" ]] || needsInstall=1
 avVersion="$(installedVersion av || echo 99)"
 [[ "${avVersion%%.*}" -lt 17 ]] || needsInstall=1
-[[ $wantCuda == 0 || -n "$(cudaLibPath)" ]] || needsInstall=1
+if [[ $wantCuda == 1 ]]; then
+  [[ -n "$(cudaLibPath)" ]] || needsInstall=1
+  [[ $wantTtsGpu == 0 ]] || ttsGpuRuntime || needsInstall=1
+fi
 [[ $wantLocalAudio == 0 || "$(installedVersion pyaudio || true)" == "0.2.14" ]] || needsInstall=1
 
 if [[ $needsInstall == 1 ]]; then
@@ -97,8 +119,20 @@ if [[ $needsInstall == 1 ]]; then
   withArgs=()
   for pin in "${pins[@]}"; do withArgs+=(--with "$pin"); done
   if [[ $wantCuda == 1 ]]; then
-    echo "    NVIDIA GPU found: adding cuBLAS and cuDNN (about 2 GB)"
+    echo "    NVIDIA GPU found: adding the CUDA libraries (about 2.5 GB)"
     for pin in "${cudaPins[@]}"; do withArgs+=(--with "$pin"); done
+  fi
+  if [[ $wantTtsGpu == 1 ]]; then
+    echo "    adding ONNX Runtime GPU $ortGpuVersion so Kokoro speech runs on the GPU (CLAUDE_VOICE_TTS_DEVICE=cpu skips it)"
+    # uv stores the excluded names in the tool receipt, not this file's path, so the file can go afterwards.
+    # The receipt entry also keeps a later uv tool upgrade from bringing the CPU package back.
+    ortExcludes="$(mktemp)"
+    trap 'rm -f "$ortExcludes"' EXIT
+    printf 'onnxruntime\n' >"$ortExcludes"
+    withArgs+=(--excludes "$ortExcludes")
+    for pin in "${ttsGpuPins[@]}"; do withArgs+=(--with "$pin"); done
+  else
+    withArgs+=(--with "$ortCpuPin")
   fi
   if [[ $wantLocalAudio == 1 ]]; then
     echo "    PortAudio headers found: adding PyAudio for local audio"

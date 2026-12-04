@@ -50,9 +50,10 @@ defaultModel = "Systran/faster-distil-whisper-large-v3"
 # Runs in the tool Python: argv = model path, voices path, then a JSON list of [text, voice, wavPath].
 synthesizeCode = """
 import json, sys, wave
-import numpy as np, soxr
+import numpy as np, onnxruntime, soxr
 from kokoro_onnx import Kokoro
-kokoro = Kokoro(sys.argv[1], sys.argv[2])
+# CPU only: Kokoro's default provider list asks for TensorRT first on GPU installs.
+kokoro = Kokoro.from_session(onnxruntime.InferenceSession(sys.argv[1], providers=["CPUExecutionProvider"]), sys.argv[2])
 for text, voice, wavPath in json.loads(sys.argv[3]):
     samples, sampleRate = kokoro.create(text, voice=voice, speed=1.0, lang="en-us")
     pcm = (np.clip(soxr.resample(samples, sampleRate, 16000), -1, 1) * 32767).astype(np.int16)

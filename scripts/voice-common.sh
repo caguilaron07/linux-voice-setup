@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# voice-common.sh: paths and speech-recognition settings shared by the voice scripts.
+# voice-common.sh: paths and speech recognition and synthesis settings shared by the voice scripts.
 # Usage: source it from another script. It defines variables and functions and changes nothing.
 # shellcheck disable=SC2034  # the variables are read by the scripts that source this file
 
@@ -12,7 +12,7 @@ voiceConfigFile="$HOME/.config/claude-voice/voice.json"
 defaultStopSecs="0.8"
 # Files in stateDir that describe one run of the server. voice-down removes them. The mute flag and the
 # session list are not in this list: they outlive the server.
-voiceRunFiles=(pipecat.pid transport pending voice-session active listening speaking)
+voiceRunFiles=(pipecat.pid transport pending voice-session active listening speaking tts-cpu-fallback)
 # Command line of the voice server and of its audio child, both run by the Pipecat tool's Python.
 toolProcessPattern='pipecat-ai-mcp-server/bin/python[0-9.]* (.*pipecat-mcp-server|-c from multiprocessing)'
 
@@ -52,10 +52,11 @@ otherLocalSessions() {
 sttModelCuda="large-v3-turbo"
 sttModelCpu="small.en"
 
-# cudaLibPath: print the tool's bundled cuBLAS and cuDNN directories joined with ":". Empty when not installed.
+# cudaLibPath: print the tool's bundled NVIDIA library directories (cuBLAS, cuDNN, and the CUDA runtime, cuRAND
+# and cuFFT that ONNX Runtime needs) joined with ":". Empty when not installed.
 cudaLibPath() {
   local dir joined=""
-  for dir in "$toolDir"/lib/python*/site-packages/nvidia/{cublas,cudnn}/lib; do
+  for dir in "$toolDir"/lib/python*/site-packages/nvidia/*/lib; do
     [[ -d "$dir" ]] && joined+="${joined:+:}$dir"
   done
   printf '%s' "$joined"
@@ -122,6 +123,70 @@ sttComputeType() {
   if [[ "$1" == "cuda" ]]; then printf 'float16'; else printf 'int8'; fi
 }
 
+# Free video memory, in MiB, that auto mode needs before it puts Kokoro on the GPU, and the extra it keeps
+# for Whisper when speech recognition is on the GPU too. Measured on an RTX 3050 Ti in the live server: Kokoro
+# alone peaks at about 1.13 GB, and Kokoro with large-v3-turbo float16 at about 3.13 GB, because they share one
+# CUDA context. See docs/notes.md. sttVramMiB is for the default GPU model, large-v3-turbo float16. Another
+# sttModel or compute type can need more or less, so set ttsDevice explicitly when auto picks wrong.
+ttsVramMiB=1300
+sttVramMiB=2100
+
+# ttsDeviceSetting: print the speech synthesis device asked for: "auto", "cuda" or "cpu".
+# CLAUDE_VOICE_TTS_DEVICE=cuda|cpu comes first, then the ttsDevice voice setting, then auto.
+ttsDeviceSetting() {
+  local configDevice=""
+  case "${CLAUDE_VOICE_TTS_DEVICE:-}" in
+    cuda|cpu) printf '%s' "$CLAUDE_VOICE_TTS_DEVICE"; return ;;
+  esac
+  if [[ -f "$voiceConfigFile" ]]; then
+    configDevice="$(jq -r '(.ttsDevice? // empty) | select(. == "cuda" or . == "cpu")' "$voiceConfigFile" 2>/dev/null || true)"
+  fi
+  printf '%s' "${configDevice:-auto}"
+}
+
+# ttsGpuRuntime: succeed when ONNX Runtime's CUDA provider and the NVIDIA libraries it loads are installed.
+ttsGpuRuntime() {
+  local sitePackages lib
+  for sitePackages in "$toolDir"/lib/python*/site-packages; do
+    [[ -e "$sitePackages/onnxruntime/capi/libonnxruntime_providers_cuda.so" ]] || continue
+    for lib in cuda_runtime curand cufft cublas cudnn; do
+      [[ -d "$sitePackages/nvidia/$lib/lib" ]] || continue 2
+    done
+    return 0
+  done
+  return 1
+}
+
+# ttsVramFree: print the free video memory of GPU 0 in MiB. Prints nothing when nvidia-smi cannot tell.
+ttsVramFree() {
+  local free
+  free="$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0 2>/dev/null | head -1 | tr -d ' ')"
+  [[ "$free" =~ ^[0-9]+$ ]] && printf '%s' "$free"
+  return 0
+}
+
+# ttsVramNeed: print the free MiB auto mode needs for Kokoro, given the speech recognition device $1.
+ttsVramNeed() {
+  if [[ "$1" == "cuda" ]]; then printf '%s' $((ttsVramMiB + sttVramMiB)); else printf '%s' "$ttsVramMiB"; fi
+}
+
+# ttsVramFits: succeed when GPU 0 has room for Kokoro, next to Whisper when speech recognition device $1 is cuda.
+ttsVramFits() {
+  local free
+  free="$(ttsVramFree)"
+  [[ -n "$free" && "$free" -ge "$(ttsVramNeed "$1")" ]]
+}
+
+# ttsDevice: print the device speech synthesis runs on, "cuda" or "cpu". $1 is the speech recognition device,
+# computed with sttDevice when not given. Auto mode picks cuda only when the GPU runtime is installed, the GPU
+# works, and it has enough free memory.
+ttsDevice() {
+  local setting
+  setting="$(ttsDeviceSetting)"
+  if [[ "$setting" != "auto" ]]; then printf '%s' "$setting"; return; fi
+  if ttsGpuRuntime && hasNvidiaGpu && ttsVramFits "${1:-$(sttDevice)}"; then printf 'cuda'; else printf 'cpu'; fi
+}
+
 # Fill in transport and stopSecs from the running server ($1 transport, $2 pause) wherever the caller's
 # environment did not ask for a value, so a restart for one setting keeps the other.
 adoptRunningSettings() {
@@ -134,6 +199,22 @@ adoptRunningSettings() {
 runningSettingsDiffer() {
   [[ "$1" != "$transport" ]] && return 0
   ! awk -v a="$2" -v b="$stopSecs" 'BEGIN { exit !(a + 0 == b + 0) }'
+}
+
+# serverTtsDevice: print the speech synthesis device of the running server, process $1, from its environment:
+# "cuda" or "cpu". A server started without CLAUDE_VOICE_TTS_DEVICE runs Kokoro on the CPU. Fails when the
+# environment cannot be read.
+serverTtsDevice() {
+  local env
+  [[ "$1" =~ ^[0-9]+$ ]] || return 1
+  env="$(tr '\0' '\n' 2>/dev/null <"/proc/$1/environ")" || return 1
+  if [[ "$(sed -n 's/^CLAUDE_VOICE_TTS_DEVICE=//p' <<<"$env" | head -1)" == "cuda" ]]; then printf 'cuda'; else printf 'cpu'; fi
+}
+
+# True when the caller's CLAUDE_VOICE_TTS_DEVICE forces cuda or cpu and the running server's device, $1, is
+# another one or unknown (empty). The ttsDevice voice setting never restarts a running server.
+ttsDeviceChangeAsked() {
+  [[ "${CLAUDE_VOICE_TTS_DEVICE:-}" == "cuda" || "${CLAUDE_VOICE_TTS_DEVICE:-}" == "cpu" ]] && [[ "$CLAUDE_VOICE_TTS_DEVICE" != "$1" ]]
 }
 
 # True when a patched Pipecat source file changed after process $1 started: the server still runs the

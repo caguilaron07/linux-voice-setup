@@ -6,6 +6,7 @@ Acts as both sides of a session against the running server (start it with voice-
   3. checks that speak() produces audible audio and that listen() returns a spoken phrase
   4. checks the patched-in features: the voice state flags, the flag that lets speech interrupt a
      task, mic mute, and that stop() drops speech nobody listened to
+  5. when the server runs speech synthesis on cuda, checks that Kokoro did not fall back to the CPU
 
 The spoken phrases are synthesized with Kokoro and sent as the fake microphone. Nothing is
 played on the speakers. The only files touched are the empty flag files in ~/.cache/claude-voice,
@@ -29,6 +30,7 @@ from typing import NamedTuple
 
 import httpx
 import numpy as np
+import onnxruntime
 import soxr
 from aiortc import MediaStreamTrack, RTCPeerConnection, RTCSessionDescription
 from av import AudioFrame
@@ -103,6 +105,20 @@ def synthesize(kokoro: Kokoro, text: str) -> np.ndarray:
     """Renders text with Kokoro as 48 kHz int16 samples."""
     samples, rate = kokoro.create(text, voice="am_michael", speed=1.0, lang="en-us")
     return (np.clip(soxr.resample(samples, rate, sampleRate), -1, 1) * 32767).astype(np.int16)
+
+
+def serverTtsDevice() -> str | None:
+    """CLAUDE_VOICE_TTS_DEVICE in the running server's environment, as voice-up resolved it. A server started
+    without it runs Kokoro on the CPU. None when the PID file or the environment cannot be read."""
+    try:
+        pid = (stateDir / "pipecat.pid").read_text().strip()
+        environ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+    except (OSError, ValueError):
+        return None
+    for entry in environ:
+        if entry.startswith(b"CLAUDE_VOICE_TTS_DEVICE="):
+            return entry.split(b"=", 1)[1].decode(errors="replace")
+    return "cpu"
 
 
 def flagSet(name: str) -> bool:
@@ -191,7 +207,11 @@ async def waitForFlag(name: str, wanted: bool, seconds: float) -> bool:
 async def run() -> int:
     """Runs the checks in order and prints one PASS or FAIL line each."""
     failures = 0
-    kokoro = Kokoro(str(modelsDir / "kokoro-v1.0.onnx"), str(modelsDir / "voices-v1.0.bin"))
+    # The phrases are made on the CPU. Kokoro's default provider list asks for TensorRT first on GPU installs.
+    phraseSession = onnxruntime.InferenceSession(str(modelsDir / "kokoro-v1.0.onnx"), providers=["CPUExecutionProvider"])
+    kokoro = Kokoro.from_session(phraseSession, str(modelsDir / "voices-v1.0.bin"))
+    ttsDevice = serverTtsDevice()
+    print(f"INFO speech synthesis device of the running server: {ttsDevice or 'unknown'}")
     listenAudio = synthesize(kokoro, listenPhrase.text)
     interruptAudio = synthesize(kokoro, interruptPhrase.text)
     mutedAudio = synthesize(kokoro, mutedPhrase)
@@ -231,6 +251,10 @@ async def run() -> int:
             # Let the reply finish so the phrase is not treated as an interruption.
             spoke = spoke and await waitForFlag("speaking", False, 30)
             failures += check(spoke, "voice state: speaking flag set while Claude's voice plays, then cleared")
+            if ttsDevice is None:
+                failures += check(False, "speech synthesis: the server's device cannot be read from its PID file and environment")
+            elif ttsDevice == "cuda":
+                failures += check(not flagSet("tts-cpu-fallback"), "speech synthesis: Kokoro runs on cuda with no CPU fallback")
             await asyncio.sleep(1)
 
             listening = asyncio.ensure_future(session.call_tool("listen", {}))
